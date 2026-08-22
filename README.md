@@ -32,8 +32,8 @@ while Supabase stores agents, tasks, policies, events, approvals, and
 transaction metadata.
 
 **Status:** M0 (Foundation), M1 (WDK Wallet), M2 (Policy Engine & Guardrails),
-M3 (Agent Runtime), and M4 (x402 & Payments) are complete. M5 (Dashboard),
-M6 (End-to-End Integration), and M7 (Demo & Submission) are in progress.
+M3 (Agent Runtime), M4 (x402 & Payments), and M5 (Dashboard) are complete.
+M6 (End-to-End Integration) and M7 (Demo & Submission) are in progress.
 
 Project context and acceptance criteria are in
 [INFO/CONTEXT.md](./INFO/CONTEXT.md),
@@ -340,6 +340,36 @@ AGENTPAY_AGENT_ID=YOUR_AGENT_UUID \
 INTERNAL_API_KEY=YOUR_INTERNAL_API_KEY \
 npx tsx scripts/x402-live-smoke.mts
 ~~~
+
+## Dashboard
+
+`app/dashboard/*` (Overview, Tasks, Wallet, Guardrails, Activity, Approvals)
+lets a non-technical user run and supervise the agent without touching the
+API directly or understanding crypto. Visit `/dashboard` after `npm run dev`.
+
+**Architecture note:** the dashboard never calls the `INTERNAL_API_KEY`-gated
+API routes from the browser — doing so would require embedding that
+server-only secret in client JS. Instead:
+- All reads are **React Server Components** that import `lib/wallet.ts`,
+  `lib/guardrails.ts`, `lib/approvals.ts`, and `lib/dashboard-data.ts`
+  directly, in-process, with zero HTTP round-trip and zero exposed secrets.
+- All writes (starting a task, approving/rejecting a payment, updating
+  guardrails, creating the first agent) are **Server Actions**
+  (`lib/dashboard-actions.ts`, `"use server"`), called directly from forms.
+- "Real-time" updates (#30) are a `router.refresh()` poll every 4s
+  (`components/dashboard/auto-refresh.tsx`), re-running the Server
+  Components for the current route without a full reload. Chosen over
+  Supabase Realtime/SSE for simplicity — the tables have zero anon-role RLS
+  policies by design (service-role only), and standing up a second
+  real-time channel wasn't worth it for a few seconds of latency nobody
+  notices in a demo.
+- Starting a task from the dashboard blocks the form submission for the
+  full agent loop duration (same known limitation as `POST /api/agent/task`
+  — no background-job infra exists in this MVP).
+
+The existing internal-key-gated API routes are untouched and still serve
+their original purpose: the agent runtime's own tool calls, x402 demo
+endpoints, and any external tooling.
 
 ## Security notes
 
