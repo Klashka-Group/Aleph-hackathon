@@ -42,9 +42,9 @@ Project context and acceptance criteria are in
 [INFO/CHECKLIST.md](./INFO/CHECKLIST.md), and
 [INFO/GITHUB_ISSUES.md](./INFO/GITHUB_ISSUES.md).
 
-## Technical challenges, innovation, and feasibility
+## Why KAI
 
-### What technical challenges does KAI address?
+### Technical challenges
 
 - **Safe autonomy at the money boundary.** An LLM is probabilistic, while a
   payment decision must be deterministic. KAI keeps policy enforcement outside
@@ -67,9 +67,9 @@ Project context and acceptance criteria are in
   threshold enter an immutable approval workflow; an approval re-checks the
   remaining budget before on-chain execution and cannot be double-executed.
 
-### Does it demonstrate advanced engineering?
+### Engineering depth
 
-Yes. KAI connects a Claude tool-calling loop, deterministic policy engine,
+KAI connects a Claude tool-calling loop, deterministic policy engine,
 Tether WDK wallet, EVM transaction lifecycle, x402 protocol adapter, Supabase
 audit model, secured Next.js route handlers, and a supervision dashboard into
 one bounded workflow. The difficult parts are handled explicitly: decimal-safe
@@ -77,7 +77,7 @@ amounts, idempotent approvals and retries, transaction finality, concurrent
 wallet access, partial failures, secret boundaries, and auditable state
 transitions.
 
-### Is the solution complete and functional?
+### Functional scope and completion path
 
 The core product flow is implemented: an agent can encounter an x402 resource,
 evaluate policy, make a WDK-powered USD₮ payment or request human approval,
@@ -87,7 +87,7 @@ submission work. The remaining plan is concrete: run the full flow against the
 live configured services, finish automated integration coverage, validate the
 clean deployment environment, record the demo, and complete submission polish.
 
-### What makes KAI innovative, and which pain points does it solve?
+### Innovation and pain points
 
 Autonomous agents usually face an unsafe choice: they either cannot purchase
 resources without a person in every loop, or they receive wallet access with
@@ -98,7 +98,7 @@ approval, and evidence-grade auditability. The model can decide *what* tool it
 needs, but it cannot decide to bypass the rules governing *whether* and *how*
 money moves.
 
-### How practical is it, and where can it be used?
+### Practicality and real-world applications
 
 The design uses deployable components—Next.js, Supabase, WDK, EVM JSON-RPC,
 USD₮, and standard HTTP—so it can be integrated into existing agent products
