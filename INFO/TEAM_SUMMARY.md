@@ -25,10 +25,10 @@ A dashboard where users give AI agents financial tasks and budgets. The agent op
 
 | Developer | Role | Focus Areas | Issue Count |
 |-----------|------|------------|------------|
-| Dev 1 | AI Agent | Agent loop, tool calling, x402 logic | 8 issues |
-| Dev 2 | WDK + Policy | Wallet, balance, transfers, guardrails | 13 issues |
-| Dev 3 | x402 + Backend | HTTP 402, paid API, retry logic | 10 issues |
-| Dev 4 | Dashboard + UX | Frontend, approval UI, demo, submission | 20 issues |
+| Dev 1 (Abarca)| AI Agent | Agent loop, tool calling, x402 logic | 8 issues |
+| Dev 2 (Shezko)| WDK + Policy | Wallet, balance, transfers, guardrails | 13 issues |
+| Dev 3 (Esteban)| x402 + Backend | HTTP 402, paid API, retry logic | 10 issues |
+| Dev 4 (Carlos y Esteban)| Dashboard + UX | Frontend, approval UI, demo, submission | 20 issues |
 
 ---
 
