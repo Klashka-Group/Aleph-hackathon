@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { retryX402Payment, X402ServiceError } from "@/lib/x402/service";
+import { enforceRateLimit, requireInternalApiKey, requireSameOrigin } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -12,8 +13,17 @@ const retrySchema = z.object({
   wallet_address: z.string().trim().min(3).max(256).optional(),
 });
 
-/** Verifies a successful transaction and replays one stored request once. */
-export async function POST(request: Request) {
+/**
+ * Verifies a successful transaction and replays one stored request once.
+ * Trusted-caller only — consumes a payment requirement, same auth boundary
+ * as /api/wallet/*.
+ */
+export async function POST(request: NextRequest) {
+  const securityError =
+    requireInternalApiKey(request) ??
+    requireSameOrigin(request) ??
+    enforceRateLimit(request, "x402-retry", 15);
+  if (securityError) return securityError;
   try {
     const input = retrySchema.parse(await request.json());
     const result = await retryX402Payment({

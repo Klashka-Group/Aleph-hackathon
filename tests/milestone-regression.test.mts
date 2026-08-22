@@ -121,6 +121,7 @@ test("M0: environment template documents every required integration variable", a
     "RPC_URL",
     "USDT_CONTRACT_ADDRESS",
     "DEMO_MODE",
+    "INTERNAL_API_KEY",
   ]) {
     assert.match(envExample, new RegExp(`^${variable}=`, "m"));
   }

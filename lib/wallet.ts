@@ -44,7 +44,11 @@ export interface SendUsdtPaymentResult {
 }
 
 let cachedBalance: { value: UsdtBalance; expiresAt: number } | null = null;
-const activePaymentAgents = new Set<string>();
+// Every agent row shares the SAME physical WDK account (index 0) — the lock
+// must therefore be global, not keyed by agentId. Two different agentId's
+// sending concurrently would otherwise both pass the balance check against
+// one shared on-chain balance and race the underlying signer/nonce.
+let paymentInFlight = false;
 
 function tokenAddress(): string {
   const address = process.env.USDT_CONTRACT_ADDRESS;
@@ -172,10 +176,10 @@ export async function getTransactionHistory(agentId: string): Promise<Transactio
 export async function sendUsdtPayment(input: SendUsdtPaymentInput): Promise<SendUsdtPaymentResult> {
   if (!EVM_ADDRESS.test(input.recipient)) throw new Error("Recipient must be a valid EVM address.");
   const amountBaseUnits = assertValidAmount(input.amount);
-  if (activePaymentAgents.has(input.agentId)) {
-    throw new Error("A payment for this agent is already being evaluated.");
+  if (paymentInFlight) {
+    throw new Error("Another payment from this wallet is already being evaluated.");
   }
-  activePaymentAgents.add(input.agentId);
+  paymentInFlight = true;
   try {
   // This is deliberately adjacent to the WDK call path: LLM/API input may never
   // reuse a stale approval or bypass a policy decision made earlier in a task.
@@ -259,6 +263,6 @@ export async function sendUsdtPayment(input: SendUsdtPaymentInput): Promise<Send
     throw error;
   }
   } finally {
-    activePaymentAgents.delete(input.agentId);
+    paymentInFlight = false;
   }
 }

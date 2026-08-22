@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { amountsEqual } from "@/lib/x402/parser";
 import {
@@ -8,6 +8,7 @@ import {
   registerDemoPayment,
   resetDemoState,
 } from "@/lib/x402/store";
+import { enforceRateLimit, requireInternalApiKey, requireSameOrigin } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -35,8 +36,18 @@ export async function GET() {
   });
 }
 
-/** Reset demo state or create an explicit mock proof when DEMO_MODE=true. */
-export async function POST(request: Request) {
+/**
+ * Reset demo state or create an explicit mock proof when DEMO_MODE=true.
+ * Trusted-caller only: `confirm_payment` mints a payment proof without a
+ * real WDK transfer, so it must never be reachable without the internal key
+ * even when DEMO_MODE happens to be left on.
+ */
+export async function POST(request: NextRequest) {
+  const securityError =
+    requireInternalApiKey(request) ??
+    requireSameOrigin(request) ??
+    enforceRateLimit(request, "x402-demo", 20);
+  if (securityError) return securityError;
   try {
     const input = actionSchema.parse(await request.json());
     if (input.action === "reset") {

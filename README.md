@@ -151,20 +151,31 @@ balance; a `PENDING` database record is created before broadcasting, the hash
 is saved as soon as WDK returns it, and WDK polls for confirmed finality for a
 maximum of 30 seconds. The record is then marked `SUCCESS` or `FAILED`.
 
-### Wallet API
+### Wallet & x402 API
 
 All routes are server-side Node.js route handlers; do not call WDK from the
 browser or expose `WDK_WALLET_SEED`.
 
-These routes are private by default. Set a high-entropy `INTERNAL_API_KEY` in
-the server environment and provide it only from trusted backend callers as
-`X-AgentPay-Internal-Key`; a missing or incorrect key is rejected. This is not
-a browser session credential and must never be exposed in frontend code.
+Every route below (wallet **and** x402) is private by default — they're the
+agent runtime's own trusted tools, not public endpoints. Set a high-entropy
+`INTERNAL_API_KEY` in the server environment and provide it only from trusted
+backend callers as `X-AgentPay-Internal-Key`; a missing or incorrect key is
+rejected. This is not a browser session credential and must never be exposed
+in frontend code. The one deliberate exception is `GET /api/paid-data`, which
+must stay unauthenticated — it plays the role of the external, unrelated
+merchant API the agent is paying, so it's the one thing the agent's own key
+should *not* unlock.
 
 ```text
 GET  /api/wallet?agentId=<uuid>                 # wallet metadata + cached USD₮ balance
 GET  /api/wallet/transactions?agentId=<uuid>    # latest 50 transfers, newest first
 POST /api/wallet/transfer                       # sends and confirms a direct USD₮ payment
+
+POST /api/x402-request                          # agent's HTTP tool; turns an upstream 402 into a stored requirement
+POST /api/x402-retry                            # verifies a payment and replays the original request once
+POST /api/x402-demo                             # reset demo state; mint a mock proof only when DEMO_MODE=true
+POST /api/paid-data/reset                       # convenience reset for the demo paid-data endpoint
+GET  /api/paid-data                             # public — simulates the external paid merchant API
 ```
 
 Example transfer body:
@@ -187,19 +198,29 @@ and the [WDK CLI guide](https://docs.wdk.tether.io/cli/guides/get-started/).
 
 ## Security controls
 
-- Financial and health routes fail closed, use constant-time internal-key
-  comparison, reject cross-origin write requests, restrict JSON body size and
-  reject unknown request fields.
+- Financial, health, and x402 routes all fail closed, use constant-time
+  internal-key comparison, reject cross-origin write requests, restrict JSON
+  body size and reject unknown request fields. `GET /api/paid-data` is the
+  sole intentional exception — it plays the external merchant, not an
+  AgentPay-trusted caller.
 - Transfers validate identifiers and monetary strings, then re-read policy,
   recipient restrictions, per-payment cap, daily spending and balance directly
-  before WDK is invoked. A missing or ambiguous policy denies payment.
+  before WDK is invoked. A missing or ambiguous policy denies payment. A
+  single in-process lock serializes payments across the whole wallet (not
+  per-agent) since every agent row shares one physical WDK account — this
+  avoids two concurrent transfers racing the same on-chain balance/nonce.
+- `/api/x402-request` resolves the target host's DNS and rejects
+  localhost/private/link-local/multicast destinations and URLs containing
+  credentials before fetching, to stop the agent's HTTP tool from being used
+  as an SSRF vector against internal infrastructure.
 - Responses containing wallet/health data are `no-store`; error responses do
   not disclose configuration, RPC or database details. Browser security headers
   include CSP, frame denial, MIME sniffing prevention, referrer restrictions and
   a restrictive permissions policy.
-- Rate limiting is in-process for the hackathon runtime (30 reads/minute and 5
-  transfer attempts/minute per client). Production multi-instance deployment
-  needs a shared edge/datastore limiter.
+- Rate limiting is in-process for the hackathon runtime (15-30 reads/writes
+  per minute depending on route, 5 wallet-transfer attempts/minute, per
+  client). Production multi-instance deployment needs a shared edge/datastore
+  limiter.
 
 ## Security notes
 
