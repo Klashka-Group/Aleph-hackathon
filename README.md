@@ -32,8 +32,8 @@ while Supabase stores agents, tasks, policies, events, approvals, and
 transaction metadata.
 
 **Status:** M0 (Foundation), M1 (WDK Wallet), M2 (Policy Engine & Guardrails),
-M3 (Agent Runtime), M4 (x402 & Payments), and M5 (Dashboard) are complete.
-M6 (End-to-End Integration) and M7 (Demo & Submission) are in progress.
+M3 (Agent Runtime), M4 (x402 & Payments), M5 (Dashboard), and M6
+(End-to-End Integration) are complete. M7 (Demo & Submission) is in progress.
 
 Project context and acceptance criteria are in
 [INFO/CONTEXT.md](./INFO/CONTEXT.md),
