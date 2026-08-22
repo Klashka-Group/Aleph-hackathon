@@ -307,17 +307,39 @@ via `lib/agent-tools-handlers.ts` to the real wallet/policy/x402 modules.
   in this MVP (out of scope; see M6).
 - `make_http_request` **transparently retries** a paid x402 request: it
   tracks pending unpaid requirements per URL in-memory for the task's
-  lifetime, and when the model calls it again for the same URL, checks
-  whether a matching `SUCCESS` payment now exists and — if so — verifies +
-  replays the original request via `lib/x402/service.ts`'s `retryX402Payment`
-  automatically. The model never sees a requirement ID or transaction hash;
-  it just calls `make_http_request` again, exactly as `lib/system-prompt.ts`
-  instructs.
+  lifetime. A matching `send_payment` is tagged as `x402_payment`, carries
+  the paid API's domain into the second policy check, and stores its confirmed
+  hash on that pending requirement. When the model calls the same URL again,
+  the handler verifies and replays the original request via
+  `lib/x402/service.ts`'s `retryX402Payment` automatically. The model never
+  sees a requirement ID or transaction hash; it just calls
+  `make_http_request` again, exactly as `lib/system-prompt.ts` instructs.
 
 Any unexpected failure anywhere in the loop (a Claude API error the bounded
 retry couldn't recover, a tool-glue bug, etc.) is caught by one outer
 try/catch that marks the task `FAILED`, the agent `ERROR`, and logs
 `task_failed` — a task can never end up stuck `RUNNING` with no audit trail.
+
+## M6 x402 end-to-end verification
+
+`npm test` includes deterministic integration coverage for the complete
+402 → policy approval → payment → verified replay → data sequence, including
+the event order consumed by the dashboard. It also exercises the real x402
+parser/store/replay service against a simulated HTTP merchant boundary.
+
+Run the live smoke test against a configured local or deployed instance to
+exercise the real LLM, Supabase, WDK test wallet, paid endpoint, and dashboard
+status API. The command fails if the task does not complete, any required
+activity event is missing or out of order, or the flow takes 60 seconds or
+longer. It performs a WDK balance preflight and requires at least `0.03`
+USD₮ plus enough Sepolia ETH for gas:
+
+~~~bash
+AGENTPAY_BASE_URL=http://localhost:3000 \
+AGENTPAY_AGENT_ID=YOUR_AGENT_UUID \
+INTERNAL_API_KEY=YOUR_INTERNAL_API_KEY \
+npx tsx scripts/x402-live-smoke.mts
+~~~
 
 ## Security notes
 
