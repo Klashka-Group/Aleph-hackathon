@@ -1,0 +1,188 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getSupabaseClient } from "@/lib/supabase-client";
+import { DEFAULT_AGENT_MODEL, getClaudeClient } from "@/lib/claude-client";
+import { AGENT_TOOLS } from "@/lib/agent-tools";
+import { buildSystemPrompt } from "@/lib/system-prompt";
+import { createExecutionContext, dispatchToolCall } from "@/lib/agent-tools-handlers";
+
+const MAX_ITERATIONS = 50;
+const MAX_CLAUDE_RETRIES = 3;
+
+export type AgentLoopOutcome =
+  | { outcome: "COMPLETED"; result: string }
+  | { outcome: "AWAITING_APPROVAL"; transactionId: string; approvalId: string }
+  | { outcome: "MAX_ITERATIONS_REACHED" }
+  | { outcome: "FAILED"; reason: string };
+
+interface TaskRow {
+  id: string;
+  agent_id: string;
+  title: string;
+  status: string;
+}
+
+interface AgentRow {
+  id: string;
+  daily_budget: string | number;
+  approval_threshold: string | number;
+}
+
+async function logEvent(
+  agentId: string,
+  taskId: string,
+  eventType: string,
+  details: Record<string, unknown>
+): Promise<void> {
+  const { error } = await getSupabaseClient().from("events").insert({
+    agent_id: agentId,
+    task_id: taskId,
+    event_type: eventType,
+    details,
+  });
+  if (error) throw new Error(`Could not write agent event: ${error.message}`);
+}
+
+async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_CLAUDE_RETRIES): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Runs one task to completion, pause, iteration cap, or failure. Loads the
+ * task+agent, builds the system prompt with the agent's real budget/
+ * threshold, then calls Claude with AGENT_TOOLS in a loop, dispatching each
+ * tool_use block via lib/agent-tools-handlers.ts. Stops the moment any tool
+ * dispatch reports AWAITING_APPROVAL — the agent's own status was already
+ * flipped inside lib/wallet.ts's sendUsdtPayment; this function just returns
+ * without calling Claude again. Otherwise continues until the model stops
+ * requesting tools (COMPLETED) or the iteration cap is hit.
+ *
+ * Everything from client construction onward runs inside one try/catch
+ * (see runLoop below) so that ANY unexpected failure — not just a
+ * messages.create() error — reliably marks the task FAILED / agent ERROR
+ * instead of leaving a task stuck RUNNING forever with no audit trail.
+ */
+export async function runAgentTask(taskId: string, allowedOrigin?: string): Promise<AgentLoopOutcome> {
+  const supabase = getSupabaseClient();
+  const { data: task, error: taskError } = await supabase
+    .from("tasks")
+    .select("id, agent_id, title, status")
+    .eq("id", taskId)
+    .maybeSingle();
+  if (taskError || !task) return { outcome: "FAILED", reason: "Task was not found." };
+  if (task.status === "COMPLETED" || task.status === "FAILED") {
+    return { outcome: "FAILED", reason: `Task is already ${task.status.toLowerCase()}.` };
+  }
+
+  const { data: agent, error: agentError } = await supabase
+    .from("agents")
+    .select("id, daily_budget, approval_threshold")
+    .eq("id", task.agent_id)
+    .maybeSingle();
+  if (agentError || !agent) return { outcome: "FAILED", reason: "Agent was not found." };
+
+  if (task.status === "PENDING") {
+    await supabase.from("tasks").update({ status: "RUNNING" }).eq("id", taskId);
+    await logEvent(task.agent_id, taskId, "task_started", { title: task.title });
+  }
+
+  try {
+    return await runLoop(supabase, task as TaskRow, agent as AgentRow, taskId, allowedOrigin);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    await supabase.from("tasks").update({ status: "FAILED", result: reason }).eq("id", taskId);
+    await logEvent(task.agent_id, taskId, "task_failed", { reason }).catch(() => undefined);
+    await supabase.from("agents").update({ status: "ERROR" }).eq("id", task.agent_id);
+    return { outcome: "FAILED", reason };
+  }
+}
+
+async function runLoop(
+  supabase: SupabaseClient,
+  task: TaskRow,
+  agent: AgentRow,
+  taskId: string,
+  allowedOrigin?: string
+): Promise<AgentLoopOutcome> {
+  const system = buildSystemPrompt({
+    dailyBudget: String(agent.daily_budget),
+    approvalThreshold: String(agent.approval_threshold),
+  });
+
+  const messages: Anthropic.MessageParam[] = [{ role: "user", content: task.title }];
+  const context = createExecutionContext(task.agent_id, taskId, allowedOrigin);
+  const client = getClaudeClient();
+
+  for (let iteration = 0; iteration < MAX_ITERATIONS; iteration += 1) {
+    const response = await withRetry(() =>
+      client.messages.create({
+        model: DEFAULT_AGENT_MODEL,
+        max_tokens: 4096,
+        system,
+        messages,
+        tools: AGENT_TOOLS,
+      })
+    );
+
+    messages.push({ role: "assistant", content: response.content });
+
+    for (const block of response.content) {
+      if (block.type === "tool_use") {
+        await logEvent(task.agent_id, taskId, "tool_call_executed", { tool: block.name, input: block.input });
+      }
+    }
+
+    if (response.stop_reason !== "tool_use") {
+      const text = response.content
+        .filter((block): block is Anthropic.TextBlock => block.type === "text")
+        .map((block) => block.text)
+        .join("\n");
+      await supabase
+        .from("tasks")
+        .update({ status: "COMPLETED", completed_at: new Date().toISOString(), result: text })
+        .eq("id", taskId);
+      await logEvent(task.agent_id, taskId, "task_completed", { result: text });
+      await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+      return { outcome: "COMPLETED", result: text };
+    }
+
+    const toolUseBlocks = response.content.filter(
+      (block): block is Anthropic.ToolUseBlock => block.type === "tool_use"
+    );
+    const toolResults: Anthropic.ToolResultBlockParam[] = [];
+    let halted: { transactionId: string; approvalId: string } | undefined;
+
+    for (const toolUse of toolUseBlocks) {
+      const dispatch = await dispatchToolCall(toolUse, context);
+      toolResults.push(dispatch.result);
+      if (dispatch.haltReason === "AWAITING_APPROVAL" && dispatch.approvalInfo) {
+        halted = dispatch.approvalInfo;
+      }
+    }
+
+    messages.push({ role: "user", content: toolResults });
+
+    if (halted) {
+      return { outcome: "AWAITING_APPROVAL", transactionId: halted.transactionId, approvalId: halted.approvalId };
+    }
+  }
+
+  await supabase
+    .from("tasks")
+    .update({ status: "FAILED", result: "Reached maximum tool-call iterations (50) without completing." })
+    .eq("id", taskId);
+  await logEvent(task.agent_id, taskId, "task_failed", { reason: "max_iterations_reached" });
+  await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+  return { outcome: "MAX_ITERATIONS_REACHED" };
+}

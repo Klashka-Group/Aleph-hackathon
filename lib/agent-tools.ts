@@ -61,11 +61,13 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: "send_payment",
     description:
-      "Sends a real USD₮ payment via WDK to the given recipient. Only call " +
-      "this after check_policy returned decision=\"APPROVED\". If the policy " +
-      "requires approval, this call will be rejected until a human approves " +
-      "it in the dashboard — wait and check the task status instead of retrying " +
-      "in a loop.",
+      "Sends a real USD₮ payment via WDK to the given recipient. Call this " +
+      "after check_policy, whether it returned \"APPROVED\" or " +
+      "\"REQUIRES_APPROVAL\" — this tool independently re-validates policy " +
+      "server-side regardless. If REQUIRES_APPROVAL, this call does not fail: " +
+      "it creates a pending approval and pauses the task until a human " +
+      "approves or rejects it in the dashboard. Do not call it again while " +
+      "waiting; the task resumes automatically once a decision is made.",
     input_schema: {
       type: "object",
       properties: {

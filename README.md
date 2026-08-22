@@ -16,9 +16,14 @@ See [`INFO/CONTEXT.md`](./INFO/CONTEXT.md) for the full project context
       Supabase schema, WDK CLI + SDK wired up, Claude API client + tool schemas.
 - [x] **M1 — WDK Wallet Integration**: WDK wallet connection, cached USD₮
       balance, audited transfer history, and confirmed testnet transfers.
-- [ ] M2 — Policy Engine & Guardrails
-- [ ] M3 — Agent Runtime
-- [ ] M4 — x402 & Payments Integration
+- [x] **M2 — Policy Engine & Guardrails**: domain + recipient allow/block
+      lists, per-tx/daily/approval-threshold checks, guardrails CRUD, and a
+      full human-approval workflow (pending → approve/reject → on-chain
+      execution).
+- [x] **M3 — Agent Runtime**: Claude-driven task loop, all 6 tools wired to
+      real wallet/policy/x402 logic, transparent x402 pay-and-retry.
+- [x] **M4 — x402 & Payments Integration**: HTTP 402 handling, payment
+      verification + single-use retry, demo paid-data endpoint.
 - [ ] M5 — Dashboard & Frontend
 - [ ] M6 — End-to-End Integration
 - [ ] M7 — Demo & Submission
@@ -151,25 +156,35 @@ balance; a `PENDING` database record is created before broadcasting, the hash
 is saved as soon as WDK returns it, and WDK polls for confirmed finality for a
 maximum of 30 seconds. The record is then marked `SUCCESS` or `FAILED`.
 
-### Wallet & x402 API
+### API routes
 
 All routes are server-side Node.js route handlers; do not call WDK from the
 browser or expose `WDK_WALLET_SEED`.
 
-Every route below (wallet **and** x402) is private by default — they're the
-agent runtime's own trusted tools, not public endpoints. Set a high-entropy
-`INTERNAL_API_KEY` in the server environment and provide it only from trusted
-backend callers as `X-AgentPay-Internal-Key`; a missing or incorrect key is
-rejected. This is not a browser session credential and must never be exposed
-in frontend code. The one deliberate exception is `GET /api/paid-data`, which
-must stay unauthenticated — it plays the role of the external, unrelated
-merchant API the agent is paying, so it's the one thing the agent's own key
-should *not* unlock.
+Every route below is private by default — they're the agent runtime's own
+trusted tools, not public endpoints. Set a high-entropy `INTERNAL_API_KEY` in
+the server environment and provide it only from trusted backend callers as
+`X-AgentPay-Internal-Key`; a missing or incorrect key is rejected. This is not
+a browser session credential and must never be exposed in frontend code. The
+one deliberate exception is `GET /api/paid-data`, which must stay
+unauthenticated — it plays the role of the external, unrelated merchant API
+the agent is paying, so it's the one thing the agent's own key should *not*
+unlock.
 
 ```text
 GET  /api/wallet?agentId=<uuid>                 # wallet metadata + cached USD₮ balance
 GET  /api/wallet/transactions?agentId=<uuid>    # latest 50 transfers, newest first
 POST /api/wallet/transfer                       # sends and confirms a direct USD₮ payment
+
+GET  /api/guardrails?agentId=<uuid>             # current guardrails + today's spending
+PATCH /api/guardrails?agentId=<uuid>            # partial guardrail update
+
+GET  /api/approvals?agentId=&status=            # list approvals (default status=PENDING)
+POST /api/approvals/[id]/approve                # approve; executes the WDK transfer
+POST /api/approvals/[id]/reject                 # reject; no on-chain call is made
+
+POST /api/agent/task                            # create + synchronously run a task to completion/pause/failure
+GET  /api/agent/status?agentId=<uuid>           # agent state, latest task, pending approvals, recent activity
 
 POST /api/x402-request                          # agent's HTTP tool; turns an upstream 402 into a stored requirement
 POST /api/x402-retry                            # verifies a payment and replays the original request once
@@ -188,6 +203,12 @@ Example transfer body:
 }
 ```
 
+Example task body:
+
+```json
+{ "agentId": "your-agent-uuid", "title": "Research ETH market activity. Your task budget is $0.50." }
+```
+
 The transaction-history endpoint reads AgentPay's `transactions` audit table,
 so it remains available even when an external chain indexer is not configured.
 It returns an empty array for an agent with no payments.
@@ -196,13 +217,49 @@ WDK references: [Core SDK documentation](https://docs.wdk.tether.io/sdk/core-mod
 [EVM wallet documentation](https://docs.wdk.tether.io/sdk/wallet-modules/wallet-evm),
 and the [WDK CLI guide](https://docs.wdk.tether.io/cli/guides/get-started/).
 
+### Agent runtime
+
+`lib/agent.ts`'s `runAgentTask(taskId)` loads the task + agent, builds the
+system prompt (`lib/system-prompt.ts`) with the agent's real daily budget and
+approval threshold, then calls Claude with the 6 tools from
+`lib/agent-tools.ts` in a loop (50-iteration cap), dispatching each tool call
+via `lib/agent-tools-handlers.ts` to the real wallet/policy/x402 modules.
+
+- `check_policy` re-evaluates the (now domain-aware) policy engine and logs
+  `policy_evaluation_started`/`policy_approved`/`policy_rejected`/
+  `policy_requires_approval` events.
+- `send_payment` calls `sendUsdtPayment` — on `AWAITING_APPROVAL` it does not
+  fail the task; it stops the loop cleanly (the agent's status was already
+  flipped by `lib/wallet.ts`) and returns `{outcome:"AWAITING_APPROVAL", ...}`.
+  A later call to `/api/agent/task` after the approval is decided starts a
+  fresh loop for a new task — there is no automatic mid-conversation resume
+  in this MVP (out of scope; see M6).
+- `make_http_request` **transparently retries** a paid x402 request: it
+  tracks pending unpaid requirements per URL in-memory for the task's
+  lifetime, and when the model calls it again for the same URL, checks
+  whether a matching `SUCCESS` payment now exists and — if so — verifies +
+  replays the original request via `lib/x402/service.ts`'s `retryX402Payment`
+  automatically. The model never sees a requirement ID or transaction hash;
+  it just calls `make_http_request` again, exactly as `lib/system-prompt.ts`
+  instructs.
+
+Any unexpected failure anywhere in the loop (a Claude API error the bounded
+retry couldn't recover, a tool-glue bug, etc.) is caught by one outer
+try/catch that marks the task `FAILED`, the agent `ERROR`, and logs
+`task_failed` — a task can never end up stuck `RUNNING` with no audit trail.
+
 ## Security controls
 
-- Financial, health, and x402 routes all fail closed, use constant-time
-  internal-key comparison, reject cross-origin write requests, restrict JSON
-  body size and reject unknown request fields. `GET /api/paid-data` is the
-  sole intentional exception — it plays the external merchant, not an
-  AgentPay-trusted caller.
+- Financial, health, x402, guardrails, approvals, and agent routes all fail
+  closed, use constant-time internal-key comparison, reject cross-origin
+  write requests, restrict JSON body size and reject unknown request fields.
+  `GET /api/paid-data` is the sole intentional exception — it plays the
+  external merchant, not an AgentPay-trusted caller.
+- A human's approval decision is immutable and distinct from execution
+  outcome: rejecting a payment never touches the chain; approving one
+  re-checks the daily budget (not recipient/domain/per-tx — those were the
+  human's call) before broadcasting, and `decideApproval` is double-click-safe
+  (an already-decided approval returns 409, not a second execution).
 - Transfers validate identifiers and monetary strings, then re-read policy,
   recipient restrictions, per-payment cap, daily spending and balance directly
   before WDK is invoked. A missing or ambiguous policy denies payment. A
