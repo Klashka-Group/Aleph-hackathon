@@ -1,236 +1,257 @@
 # AgentPay
 
-A financial permission layer for autonomous AI agents — built for **Tether WDK
-Track 1**. AgentPay gives an AI agent its own WDK-powered USD₮ wallet, a
-budget, and deterministic spending guardrails, so it can autonomously pay for
-x402-protected APIs (and execute direct transfers) without ever being able to
-bypass its policy limits via prompt manipulation.
+AgentPay is a financial permission layer for autonomous AI agents, built for
+the **Tether WDK Track 1** hackathon. It gives an agent a testnet USD₮ wallet,
+deterministic spending controls, an auditable transaction trail, and the
+ability to discover and pay for x402-protected APIs.
 
-See [`INFO/CONTEXT.md`](./INFO/CONTEXT.md) for the full project context
-(architecture, schema, demo script) and [`INFO/CHECKLIST.md`](./INFO/CHECKLIST.md)
-/ [`INFO/GITHUB_ISSUES.md`](./INFO/GITHUB_ISSUES.md) for the hackathon work breakdown.
+Public repository:
+[github.com/Klashka-Group/Aleph-hackathon](https://github.com/Klashka-Group/Aleph-hackathon).
 
-## Status
+## What we built
 
-- [x] **M0 — Project Foundation**: Next.js + TypeScript + Tailwind + shadcn/ui,
-      Supabase schema, WDK CLI + SDK wired up, Claude API client + tool schemas.
-- [x] **M1 — WDK Wallet Integration**: WDK wallet connection, cached USD₮
-      balance, audited transfer history, and confirmed testnet transfers.
-- [ ] M2 — Policy Engine & Guardrails
-- [ ] M3 — Agent Runtime
-- [ ] M4 — x402 & Payments Integration
-- [ ] M5 — Dashboard & Frontend
-- [ ] M6 — End-to-End Integration
-- [ ] M7 — Demo & Submission
+AgentPay combines:
 
-## Stack
+- a WDK-backed EVM wallet initialized from a dedicated test seed;
+- USD₮ balance retrieval, transfers, confirmation polling, and transaction history;
+- backend-enforced payment policy checks before every transfer;
+- x402 HTTP 402 discovery, requirement parsing, payment verification,
+  one-time request replay, and audit logging;
+- demo endpoints for a small approved payment ($0.03) and a large
+  policy-rejected payment ($0.80);
+- a Next.js dashboard and Supabase metadata/audit storage.
 
-| Layer | Tech |
+Wallet keys never go into Supabase. WDK owns the seed in the server process,
+while Supabase stores agents, tasks, policies, events, approvals, and
+transaction metadata.
+
+Project context and acceptance criteria are in
+[INFO/CONTEXT.md](./INFO/CONTEXT.md),
+[INFO/CHECKLIST.md](./INFO/CHECKLIST.md), and
+[INFO/GITHUB_ISSUES.md](./INFO/GITHUB_ISSUES.md).
+
+## WDK integration permalinks
+
+These links are pinned to immutable commit
+[dc1eb83](https://github.com/Klashka-Group/Aleph-hackathon/commit/dc1eb83f4ea375d12faa88766cac5d0665535550),
+so their line numbers do not move.
+
+| Integration | Direct permalink |
 |---|---|
-| Frontend | Next.js (App Router), React, TypeScript, Tailwind CSS, shadcn/ui |
-| Backend | Next.js API routes, Node.js ≥ 22.18.0 |
-| Agent | Claude API (`@anthropic-ai/sdk`), tool calling, autonomous task loop |
-| Wallet | `@tetherto/wdk`, `@tetherto/wdk-cli` (bundles `wdk-mcp`) |
-| Payments | x402 protocol, USD₮ |
-| Database | Supabase (PostgreSQL) — app metadata only, never key material |
+| WDK and EVM wallet-manager imports | [lib/wdk-client.ts lines 1–2](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wdk-client.ts#L1-L2) |
+| Seed and RPC validation | [lib/wdk-client.ts lines 39–59](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wdk-client.ts#L39-L59) |
+| WDK creation and registerWallet | [lib/wdk-client.ts lines 68–86](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wdk-client.ts#L68-L86) |
+| EVM account retrieval | [lib/wdk-client.ts lines 88–95](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wdk-client.ts#L88-L95) |
+| Key-material disposal | [lib/wdk-client.ts lines 97–104](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wdk-client.ts#L97-L104) |
+| USD₮ base-unit conversion | [lib/wdk-client.ts lines 106–123](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wdk-client.ts#L106-L123) |
+| Wallet connection and address | [lib/wallet.ts lines 94–113](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wallet.ts#L94-L113) |
+| WDK ERC-20 USD₮ balance retrieval | [lib/wallet.ts lines 115–153](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wallet.ts#L115-L153) |
+| Audited transaction history | [lib/wallet.ts lines 155–166](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wallet.ts#L155-L166) |
+| Policy check and WDK USD₮ transfer | [lib/wallet.ts lines 168–221](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wallet.ts#L168-L221) |
+| WDK confirmation and audit update | [lib/wallet.ts lines 222–264](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/lib/wallet.ts#L222-L264) |
+| Wallet/balance API | [app/api/wallet/route.ts lines 7–21](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/app/api/wallet/route.ts#L7-L21) |
+| Transfer API | [app/api/wallet/transfer/route.ts lines 7–40](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/app/api/wallet/transfer/route.ts#L7-L40) |
+| Transaction-history API | [app/api/wallet/transactions/route.ts lines 7–20](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/app/api/wallet/transactions/route.ts#L7-L20) |
+| WDK CLI wallet creation/export | [wallet-config/README.md lines 29–61](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/wallet-config/README.md#L29-L61) |
+| Sepolia and USD₮ configuration | [wallet-config/README.md lines 63–98](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/wallet-config/README.md#L63-L98) |
 
-## WDK packages & versions
+## WDK packages and installed versions
 
-```
-@tetherto/wdk       1.0.0-beta.16   — core SDK, used in-process by lib/wdk-client.ts
-@tetherto/wdk-cli   1.0.0-beta.3    — wallet creation/inspection + bundled wdk-mcp server
-```
+Exact versions are taken from package-lock.json.
 
-Both are required by the Tether WDK Track 1 rules and both are genuinely
-exercised — see `wallet-config/README.md` for why each one is used where.
+| Package | Version | How AgentPay uses it |
+|---|---:|---|
+| **@tetherto/wdk** | **1.0.0-beta.16** | Core in-process SDK: seed validation, wallet registration, accounts, transfers, balances, and confirmations |
+| **@tetherto/wdk-wallet-evm** | **1.0.0-beta.11** | EVM wallet manager registered with WDK for Ethereum Sepolia |
+| **@tetherto/wdk-cli** | **1.0.0-beta.3** | Creates, exports, unlocks, inspects, and funds the demo wallet; also bundles optional wdk-mcp tooling |
 
-## Setup (from a clean clone)
+See the declarations in
+[package.json lines 21–23](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/package.json#L21-L23).
+
+## Network and token details
+
+| Setting | Demo value |
+|---|---|
+| Chain | Ethereum Sepolia testnet |
+| Chain ID | **11155111** |
+| WDK/CLI network | **sepolia** |
+| x402 CAIP-2 network | **eip155:11155111** |
+| Gas token | Sepolia ETH |
+| Payment token | USD₮ / USDT, ERC-20, 6 decimals |
+| USD₮ contract | **0xd077A400968890Eacc75cdc901F0356c943e4fDb** |
+| Default RPC | **https://sepolia.drpc.org** |
+
+We did **not** deploy a mock USD₮. The demo uses the Sepolia USDT registration
+exposed by WDK CLI. Verify it with:
+
+~~~bash
+npx wdk token info --network sepolia --token usdt --json
+~~~
+
+This build uses a standard EOA through WalletManagerEvm and direct JSON-RPC.
+It does **not** use ERC-4337:
+
+- BUNDLER_URL: not used;
+- PAYMASTER_URL: not used;
+- bundler/paymaster contract addresses: not applicable.
+
+## Setup from a clean clone
 
 ### 1. Prerequisites
 
-- Node.js **≥ 22.18.0** — check with `node --version`
-- A [Supabase](https://supabase.com) project (free tier is fine)
-- An [Anthropic API key](https://console.anthropic.com/settings/keys)
+- Git
+- Node.js **22.18.0 or newer**
+- npm
+- A Supabase project
+- An Anthropic API key
+- Sepolia ETH and Sepolia USD₮ for the test wallet
 
-### 2. Install dependencies
+Never use a seed phrase connected to real funds.
 
-```bash
-npm install
-```
+### 2. Clone and install exact dependencies
 
-### 3. Configure environment
+~~~bash
+git clone https://github.com/Klashka-Group/Aleph-hackathon.git
+cd Aleph-hackathon
+npm ci
+~~~
 
-```bash
+### 3. Create the local environment file
+
+macOS/Linux:
+
+~~~bash
 cp .env.example .env.local
-```
+~~~
 
-Fill in `.env.local`:
+Windows PowerShell:
 
-- `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` — from your Supabase
-  project's Settings → API
-- `ANTHROPIC_API_KEY` — from console.anthropic.com
-- `WDK_WALLET_SEED`, `WALLET_ADDRESS`, `RPC_URL`, `USDT_CONTRACT_ADDRESS` —
-  see [`wallet-config/README.md`](./wallet-config/README.md) for the full
-  walkthrough (create a **test-only** wallet with the WDK CLI, fund it from a
-  testnet faucet, never use a wallet holding real funds)
+~~~powershell
+Copy-Item .env.example .env.local
+~~~
 
-### 4. Set up the database
+Required configuration:
 
-In the Supabase SQL editor, run:
+| Variable | Required | Purpose |
+|---|---:|---|
+| SUPABASE_URL | Yes | Supabase project URL |
+| SUPABASE_SECRET_KEY | Yes | Server-only Supabase secret/service-role credential |
+| ANTHROPIC_API_KEY | Yes | Claude API access |
+| WDK_WALLET_SEED | Yes | Dedicated test-only BIP-39 seed used by WDK |
+| WALLET_ADDRESS | Yes | Address displayed and funded for the demo |
+| NETWORK | Yes | sepolia |
+| RPC_URL | Yes | Ethereum Sepolia JSON-RPC endpoint |
+| USDT_CONTRACT_ADDRESS | Yes | Sepolia USD₮ contract shown above |
+| USDT_DECIMALS | Yes | 6 |
+| INTERNAL_API_KEY | Yes | Server key sent as x-agentpay-internal-key to financial routes |
+| X402_PAYMENT_RECIPIENT | x402 demo | Testnet address receiving demo payments |
+| X402_NETWORK | x402 demo | eip155:11155111 |
+| DEMO_MODE | Optional | Enables explicit local mock-payment confirmation when true |
+| WDK_INDEXER_BASE_URL | Optional | Only for WDK CLI/indexer history |
+| WDK_INDEXER_API_KEY | Optional | Indexer credential |
 
-```
-supabase/schema.sql
-```
+Legacy Supabase names NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
+are also supported. Keep secrets only in the git-ignored .env.local file.
 
-Optionally seed a demo agent:
+### 4. Create and fund the WDK test wallet
 
-```
-supabase/seed.sql
-```
+~~~bash
+npm run wallet:create
+npm run wallet:unlock
+npx wdk wallet export --name agentpay-test
+npm run wallet:address
+~~~
 
-### 5. Create & fund the WDK test wallet
+Copy the exported seed into WDK_WALLET_SEED. Fund the reported address with
+Sepolia ETH for gas and Sepolia USD₮, then verify:
 
-```bash
-npm run wallet:create     # npx wdk wallet create --name agentpay-test --words 24
-npm run wallet:unlock     # npx wdk wallet unlock --name agentpay-test --ttl 0
-npx wdk wallet export --name agentpay-test   # copy the seed into WDK_WALLET_SEED
-npm run wallet:address    # get the address to fund from a testnet faucet
-npm run wallet:balance    # verify funds arrived
-```
+~~~bash
+npx wdk get balance --network sepolia --wallet agentpay-test --json
+npx wdk get balance --network sepolia --token usdt --wallet agentpay-test --json
+~~~
 
-Full details, including registering a mock USD₮ token on your chosen testnet,
-are in [`wallet-config/README.md`](./wallet-config/README.md).
+See [wallet-config/README.md](./wallet-config/README.md) for the complete,
+testnet-only wallet walkthrough.
 
-### 6. Run it
+### 5. Create the database
 
-```bash
+Run these files in the Supabase SQL editor, in order:
+
+1. supabase/schema.sql
+2. supabase/migrations/20260822203000_x402_support.sql
+3. Optional demo data: supabase/seed.sql
+
+### 6. Run and verify
+
+~~~bash
 npm run dev
-```
+~~~
 
-Visit http://localhost:3000, and check foundation wiring at
-http://localhost:3000/api/health — it exercises Claude, Supabase, and WDK with
-real calls and reports which pieces are (mis)configured.
+Open [http://localhost:3000](http://localhost:3000). Check the foundation at
+[http://localhost:3000/api/health](http://localhost:3000/api/health).
 
-### 7. Other useful commands
+~~~bash
+npm test
+npm run typecheck
+npm run lint
+npm run build
+~~~
 
-```bash
-npm run typecheck   # tsc --noEmit
-npm run lint        # eslint
-npm run build       # production build
-```
+## Wallet and x402 API
 
-## Network & token details
+All wallet and x402 routes are private server-side tools and require the
+x-agentpay-internal-key header. The deliberate exception is GET /api/paid-data:
+it represents the external merchant API that returns HTTP 402, so the agent's
+internal credential must not unlock it.
 
-- **Network:** Ethereum Sepolia testnet — wdk-cli network id `sepolia`
-  (confirmed via `npx wdk network list --testnet`). Configurable via
-  `NETWORK` / `RPC_URL` in `.env.local`.
-- **Token:** USD₮, using WDK's own built-in Sepolia testnet USDT registration
-  (confirmed via `npx wdk token info --network sepolia --token usdt --json`):
-  contract `0xd077A400968890Eacc75cdc901F0356c943e4fDb`, 6 decimals. No mock
-  token deployment was needed. If the team deploys a different mock for the
-  demo instead, update `USDT_CONTRACT_ADDRESS` here and in `.env.example`.
-
-## WDK wallet integration
-
-AgentPay uses WDK directly for every wallet action; the application never
-derives or stores a private key itself. All operations use a **test-only
-Sepolia** wallet and USD₮ ERC-20 token configured in `.env.local`.
-
-| Capability | Implementation | WDK method |
-|---|---|---|
-| Initialize and connect | [`lib/wdk-client.ts:81`](./lib/wdk-client.ts#L81), [`:94`](./lib/wdk-client.ts#L94) | `new WDK(seed).registerWallet(...)`, `getAccount(...)` |
-| Address / network metadata | [`lib/wallet.ts:93`](./lib/wallet.ts#L93) | `account.getAddress()` |
-| USD₮ balance | [`lib/wallet.ts:114`](./lib/wallet.ts#L114) | `account.getTokenBalance(tokenAddress)` |
-| Send USD₮ | [`lib/wallet.ts:170`](./lib/wallet.ts#L170) | `account.transfer({ token, recipient, amount })` |
-| Confirm transfer | [`lib/wallet.ts:170`](./lib/wallet.ts#L170) | `account.waitForTransaction(hash, { target, timeout })` |
-
-The balance read retries transient RPC errors three times and is cached for
-7.5 seconds. Supplying an `agentId` logs a `balance_checked` audit event.
-Transfers validate the EVM recipient, USD₮ decimal precision and available
-balance; a `PENDING` database record is created before broadcasting, the hash
-is saved as soon as WDK returns it, and WDK polls for confirmed finality for a
-maximum of 30 seconds. The record is then marked `SUCCESS` or `FAILED`.
-
-### Wallet & x402 API
-
-All routes are server-side Node.js route handlers; do not call WDK from the
-browser or expose `WDK_WALLET_SEED`.
-
-Every route below (wallet **and** x402) is private by default — they're the
-agent runtime's own trusted tools, not public endpoints. Set a high-entropy
-`INTERNAL_API_KEY` in the server environment and provide it only from trusted
-backend callers as `X-AgentPay-Internal-Key`; a missing or incorrect key is
-rejected. This is not a browser session credential and must never be exposed
-in frontend code. The one deliberate exception is `GET /api/paid-data`, which
-must stay unauthenticated — it plays the role of the external, unrelated
-merchant API the agent is paying, so it's the one thing the agent's own key
-should *not* unlock.
-
-```text
+~~~text
 GET  /api/wallet?agentId=<uuid>                 # wallet metadata + cached USD₮ balance
-GET  /api/wallet/transactions?agentId=<uuid>    # latest 50 transfers, newest first
-POST /api/wallet/transfer                       # sends and confirms a direct USD₮ payment
+GET  /api/wallet/transactions?agentId=<uuid>    # latest 50 audited transfers
+POST /api/wallet/transfer                       # policy-checked USD₮ transfer
+POST /api/x402-request                          # discovers and stores an upstream 402
+POST /api/x402-retry                            # verifies payment and replays once
+POST /api/x402-demo                             # resets/runs the demonstration scenario
+POST /api/paid-data/reset                       # resets the simulated merchant
+GET  /api/paid-data                             # public simulated paid merchant API
+~~~
 
-POST /api/x402-request                          # agent's HTTP tool; turns an upstream 402 into a stored requirement
-POST /api/x402-retry                            # verifies a payment and replays the original request once
-POST /api/x402-demo                             # reset demo state; mint a mock proof only when DEMO_MODE=true
-POST /api/paid-data/reset                       # convenience reset for the demo paid-data endpoint
-GET  /api/paid-data                             # public — simulates the external paid merchant API
-```
+Example wallet calls:
 
-Example transfer body:
+~~~bash
+curl "http://localhost:3000/api/wallet?agentId=AGENT_UUID" \
+  -H "x-agentpay-internal-key: YOUR_INTERNAL_API_KEY"
 
-```json
-{
-  "agentId": "your-agent-uuid",
-  "recipient": "0x1234567890123456789012345678901234567890",
-  "amount": "0.03"
-}
-```
+curl -X POST "http://localhost:3000/api/wallet/transfer" \
+  -H "content-type: application/json" \
+  -H "x-agentpay-internal-key: YOUR_INTERNAL_API_KEY" \
+  -d '{"agentId":"AGENT_UUID","recipient":"0x...","amount":"0.03","type":"x402_payment"}'
+~~~
 
-The transaction-history endpoint reads AgentPay's `transactions` audit table,
-so it remains available even when an external chain indexer is not configured.
-It returns an empty array for an agent with no payments.
+## Security notes
+
+- Use a dedicated wallet with testnet funds only. Never commit .env.local,
+  seed phrases, private keys, Supabase secrets, or internal API keys.
+- WDK key material stays in server memory and is explicitly disposed through
+  the wrapper; it is never persisted in Supabase.
+- Financial and x402 routes fail closed, compare the internal key in constant
+  time, reject cross-origin writes, limit JSON body size, reject unknown
+  fields, and return no-store responses for sensitive data.
+- Transfers validate identifiers and monetary strings, then re-read recipient
+  restrictions, policy limits, daily spending, and balance immediately before
+  WDK is invoked. A missing or ambiguous policy denies payment.
+- A process-wide wallet lock serializes transfers because all agent records
+  share one physical WDK account, preventing concurrent nonce/balance races.
+- The x402 HTTP tool resolves target DNS and blocks credentials plus localhost,
+  private, link-local, and multicast destinations to mitigate SSRF.
+- x402 retries bind a proof to the expected amount, token, recipient, and
+  network; each confirmed payment can unlock only one replay.
+- Rate limiting is in-process for this hackathon runtime. A multi-instance
+  production deployment should use a shared edge or datastore limiter.
 
 WDK references: [Core SDK documentation](https://docs.wdk.tether.io/sdk/core-module),
 [EVM wallet documentation](https://docs.wdk.tether.io/sdk/wallet-modules/wallet-evm),
 and the [WDK CLI guide](https://docs.wdk.tether.io/cli/guides/get-started/).
 
-## Security controls
-
-- Financial, health, and x402 routes all fail closed, use constant-time
-  internal-key comparison, reject cross-origin write requests, restrict JSON
-  body size and reject unknown request fields. `GET /api/paid-data` is the
-  sole intentional exception — it plays the external merchant, not an
-  AgentPay-trusted caller.
-- Transfers validate identifiers and monetary strings, then re-read policy,
-  recipient restrictions, per-payment cap, daily spending and balance directly
-  before WDK is invoked. A missing or ambiguous policy denies payment. A
-  single in-process lock serializes payments across the whole wallet (not
-  per-agent) since every agent row shares one physical WDK account — this
-  avoids two concurrent transfers racing the same on-chain balance/nonce.
-- `/api/x402-request` resolves the target host's DNS and rejects
-  localhost/private/link-local/multicast destinations and URLs containing
-  credentials before fetching, to stop the agent's HTTP tool from being used
-  as an SSRF vector against internal infrastructure.
-- Responses containing wallet/health data are `no-store`; error responses do
-  not disclose configuration, RPC or database details. Browser security headers
-  include CSP, frame denial, MIME sniffing prevention, referrer restrictions and
-  a restrictive permissions policy.
-- Rate limiting is in-process for the hackathon runtime (15-30 reads/writes
-  per minute depending on route, 5 wallet-transfer attempts/minute, per
-  client). Production multi-instance deployment needs a shared edge/datastore
-  limiter.
-
-## Security notes
-
-- Private keys / seed phrases never touch the database — only WDK holds key
-  material, in-process, via `lib/wdk-client.ts`.
-- Use a dedicated test wallet with limited testnet funds. Never a personal
-  wallet with real money.
-- All financial operations are validated by a deterministic policy engine in
-  application code (M2) — not by the LLM choosing to follow instructions.
-
 ## License
 
-Built for a hackathon submission under Tether WDK Track 1.
+Built for the Tether WDK Track 1 hackathon.
