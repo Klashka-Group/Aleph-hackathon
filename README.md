@@ -67,6 +67,7 @@ Pinned to
 | Transaction-history API | [app/api/wallet/transactions/route.ts lines 7–20](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/app/api/wallet/transactions/route.ts#L7-L20) |
 | WDK CLI wallet creation/export | [wallet-config/README.md lines 29–61](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/wallet-config/README.md#L29-L61) |
 | Sepolia and USD₮ configuration | [wallet-config/README.md lines 63–98](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/wallet-config/README.md#L63-L98) |
+| MCP server setup (wdk-mcp) | [wallet-config/README.md lines 115–137](https://github.com/Klashka-Group/Aleph-hackathon/blob/dc1eb83f4ea375d12faa88766cac5d0665535550/wallet-config/README.md#L115-L137) |
 
 Pinned to
 [f5717ff](https://github.com/Klashka-Group/Aleph-hackathon/commit/f5717ff)
