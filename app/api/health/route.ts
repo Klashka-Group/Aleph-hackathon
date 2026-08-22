@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest } from "next/server";
+import { noStoreJson, requireInternalApiKey } from "@/lib/security";
 import { testClaudeConnection } from "@/lib/claude-client";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { getAgentAccount } from "@/lib/wdk-client";
@@ -11,7 +12,9 @@ import { getAgentAccount } from "@/lib/wdk-client";
  *
  * GET /api/health
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const authError = requireInternalApiKey(request);
+  if (authError) return authError;
   const [claude, supabase, wdk] = await Promise.all([
     checkClaude(),
     checkSupabase(),
@@ -20,7 +23,7 @@ export async function GET() {
 
   const ok = claude.ok && supabase.ok && wdk.ok;
 
-  return NextResponse.json({ ok, claude, supabase, wdk }, { status: ok ? 200 : 503 });
+  return noStoreJson({ ok, claude: { ok: claude.ok }, supabase: { ok: supabase.ok }, wdk: { ok: wdk.ok } }, { status: ok ? 200 : 503 });
 }
 
 async function checkClaude() {
