@@ -1,6 +1,8 @@
+![KAI — autonomous agent payments with WDK](./docs/assets/kai-banner.png)
+
 # KAI
 
-AgentPay is a financial permission layer for autonomous AI agents, built for
+KAI is a financial permission layer for autonomous AI agents, built for
 the **Tether WDK Track 1** hackathon. It gives an agent a testnet USD₮ wallet,
 deterministic spending controls, an auditable transaction trail, and the
 ability to discover and pay for x402-protected APIs.
@@ -10,7 +12,7 @@ Public repository:
 
 ## What we built
 
-AgentPay combines:
+KAI combines:
 
 - a WDK-backed EVM wallet initialized from a dedicated test seed;
 - USD₮ balance retrieval, transfers, confirmation polling, and transaction history;
@@ -39,6 +41,74 @@ Project context and acceptance criteria are in
 [INFO/CONTEXT.md](./INFO/CONTEXT.md),
 [INFO/CHECKLIST.md](./INFO/CHECKLIST.md), and
 [INFO/GITHUB_ISSUES.md](./INFO/GITHUB_ISSUES.md).
+
+## Technical challenges, innovation, and feasibility
+
+### What technical challenges does KAI address?
+
+- **Safe autonomy at the money boundary.** An LLM is probabilistic, while a
+  payment decision must be deterministic. KAI keeps policy enforcement outside
+  the model: recipient and domain rules, per-payment limits, daily budgets,
+  balances, and approval thresholds are re-evaluated immediately before funds
+  can move.
+- **A complete x402 payment state machine.** The agent must recognize HTTP 402,
+  validate and persist the payment requirement, pay the exact token/recipient/
+  amount/network, verify confirmation, and replay the original request once
+  without allowing a proof to be reused.
+- **Reliable on-chain execution through WDK.** The implementation manages seed
+  isolation, wallet lifecycle, six-decimal USD₮ conversion, RPC failures,
+  balance caching, transaction broadcasting, confirmation polling, and durable
+  audit updates without exposing keys to the browser or database.
+- **Concurrency and hostile-input safety.** A wallet-wide lock prevents nonce
+  and balance races. Internal authentication, same-origin checks, rate limits,
+  strict request validation, SSRF defenses, and fail-closed errors protect the
+  agent's financial tools.
+- **Human control without breaking autonomy.** Payments above the configured
+  threshold enter an immutable approval workflow; an approval re-checks the
+  remaining budget before on-chain execution and cannot be double-executed.
+
+### Does it demonstrate advanced engineering?
+
+Yes. KAI connects a Claude tool-calling loop, deterministic policy engine,
+Tether WDK wallet, EVM transaction lifecycle, x402 protocol adapter, Supabase
+audit model, secured Next.js route handlers, and a supervision dashboard into
+one bounded workflow. The difficult parts are handled explicitly: decimal-safe
+amounts, idempotent approvals and retries, transaction finality, concurrent
+wallet access, partial failures, secret boundaries, and auditable state
+transitions.
+
+### Is the solution complete and functional?
+
+The core product flow is implemented: an agent can encounter an x402 resource,
+evaluate policy, make a WDK-powered USD₮ payment or request human approval,
+verify it, retry the resource once, and expose the result and audit trail in the
+dashboard. M0–M5 are complete; M6 and M7 cover final end-to-end hardening and
+submission work. The remaining plan is concrete: run the full flow against the
+live configured services, finish automated integration coverage, validate the
+clean deployment environment, record the demo, and complete submission polish.
+
+### What makes KAI innovative, and which pain points does it solve?
+
+Autonomous agents usually face an unsafe choice: they either cannot purchase
+resources without a person in every loop, or they receive wallet access with
+insufficient controls. KAI introduces a programmable financial permission
+layer between agent intent and wallet execution. It combines x402's machine-
+native paywall with WDK self-custody, deterministic budgets, selective human
+approval, and evidence-grade auditability. The model can decide *what* tool it
+needs, but it cannot decide to bypass the rules governing *whether* and *how*
+money moves.
+
+### How practical is it, and where can it be used?
+
+The design uses deployable components—Next.js, Supabase, WDK, EVM JSON-RPC,
+USD₮, and standard HTTP—so it can be integrated into existing agent products
+without a custom blockchain. Real-world uses include paying per request for
+market data, research, inference, storage, compute, licensed content, or other
+machine services while enforcing team budgets and recipient restrictions.
+Moving beyond the hackathon MVP mainly requires operational upgrades rather
+than a redesign: managed secret custody, durable background jobs, shared rate
+limiting/locks, production monitoring, and the target network's deployment and
+compliance controls.
 
 ## WDK integration permalinks
 
@@ -94,7 +164,7 @@ Pinned to
 
 Exact versions are taken from package-lock.json.
 
-| Package | Version | How AgentPay uses it |
+| Package | Version | How KAI uses it |
 |---|---:|---|
 | **@tetherto/wdk** | **1.0.0-beta.16** | Core in-process SDK: seed validation, wallet registration, accounts, transfers, balances, and confirmations |
 | **@tetherto/wdk-wallet-evm** | **1.0.0-beta.11** | EVM wallet manager registered with WDK for Ethereum Sepolia |
