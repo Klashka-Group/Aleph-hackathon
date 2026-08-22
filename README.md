@@ -1,4 +1,4 @@
-# AgentPay
+# KAI
 
 AgentPay is a financial permission layer for autonomous AI agents, built for
 the **Tether WDK Track 1** hackathon. It gives an agent a testnet USD₮ wallet,
