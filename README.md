@@ -3,7 +3,7 @@
 # KAI
 
 KAI is a financial permission layer for autonomous AI agents, built for
-the **Tether WDK Track 1** hackathon. It gives an agent a testnet USD₮ wallet,
+the **Aleph WDK Track 1** hackathon. It gives an agent a testnet USD₮ wallet,
 deterministic spending controls, an auditable transaction trail, and the
 ability to discover and pay for x402-protected APIs.
 
