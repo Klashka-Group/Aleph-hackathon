@@ -14,13 +14,16 @@ let cachedClient: SupabaseClient | null = null;
 export function getSupabaseClient(): SupabaseClient {
   if (cachedClient) return cachedClient;
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  // Supabase's current dashboard labels these server credentials as
+  // SUPABASE_URL / SUPABASE_SECRET_KEY. Keep the original names supported so
+  // existing team .env.local files continue to work.
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.SUPABASE_SECRET_KEY;
 
   if (!url || !serviceRoleKey) {
     throw new Error(
-      "Missing Supabase configuration. Set NEXT_PUBLIC_SUPABASE_URL and " +
-        "SUPABASE_SERVICE_ROLE_KEY in your .env.local (see .env.example)."
+      "Missing Supabase configuration. Set SUPABASE_URL and SUPABASE_SECRET_KEY " +
+        "(or the legacy NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) in .env.local."
     );
   }
 

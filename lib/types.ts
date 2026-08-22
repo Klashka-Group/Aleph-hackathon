@@ -46,6 +46,7 @@ export type EventType =
   | "payment_started"
   | "payment_confirmed"
   | "payment_failed"
+  | "balance_checked"
   // approval
   | "approval_requested"
   | "approval_granted"

@@ -6,15 +6,16 @@ budget, and deterministic spending guardrails, so it can autonomously pay for
 x402-protected APIs (and execute direct transfers) without ever being able to
 bypass its policy limits via prompt manipulation.
 
-See [`CONTEXT.md`](./CONTEXT.md) for the full project context (architecture,
-schema, demo script) and [`CHECKLIST.md`](./CHECKLIST.md) /
-[`GITHUB_ISSUES.md`](./GITHUB_ISSUES.md) for the hackathon work breakdown.
+See [`INFO/CONTEXT.md`](./INFO/CONTEXT.md) for the full project context
+(architecture, schema, demo script) and [`INFO/CHECKLIST.md`](./INFO/CHECKLIST.md)
+/ [`INFO/GITHUB_ISSUES.md`](./INFO/GITHUB_ISSUES.md) for the hackathon work breakdown.
 
 ## Status
 
 - [x] **M0 — Project Foundation**: Next.js + TypeScript + Tailwind + shadcn/ui,
       Supabase schema, WDK CLI + SDK wired up, Claude API client + tool schemas.
-- [ ] M1 — WDK Wallet Integration
+- [x] **M1 — WDK Wallet Integration**: WDK wallet connection, cached USD₮
+      balance, audited transfer history, and confirmed testnet transfers.
 - [ ] M2 — Policy Engine & Guardrails
 - [ ] M3 — Agent Runtime
 - [ ] M4 — x402 & Payments Integration
@@ -128,6 +129,77 @@ npm run build       # production build
   contract `0xd077A400968890Eacc75cdc901F0356c943e4fDb`, 6 decimals. No mock
   token deployment was needed. If the team deploys a different mock for the
   demo instead, update `USDT_CONTRACT_ADDRESS` here and in `.env.example`.
+
+## WDK wallet integration
+
+AgentPay uses WDK directly for every wallet action; the application never
+derives or stores a private key itself. All operations use a **test-only
+Sepolia** wallet and USD₮ ERC-20 token configured in `.env.local`.
+
+| Capability | Implementation | WDK method |
+|---|---|---|
+| Initialize and connect | [`lib/wdk-client.ts:81`](./lib/wdk-client.ts#L81), [`:94`](./lib/wdk-client.ts#L94) | `new WDK(seed).registerWallet(...)`, `getAccount(...)` |
+| Address / network metadata | [`lib/wallet.ts:93`](./lib/wallet.ts#L93) | `account.getAddress()` |
+| USD₮ balance | [`lib/wallet.ts:114`](./lib/wallet.ts#L114) | `account.getTokenBalance(tokenAddress)` |
+| Send USD₮ | [`lib/wallet.ts:170`](./lib/wallet.ts#L170) | `account.transfer({ token, recipient, amount })` |
+| Confirm transfer | [`lib/wallet.ts:170`](./lib/wallet.ts#L170) | `account.waitForTransaction(hash, { target, timeout })` |
+
+The balance read retries transient RPC errors three times and is cached for
+7.5 seconds. Supplying an `agentId` logs a `balance_checked` audit event.
+Transfers validate the EVM recipient, USD₮ decimal precision and available
+balance; a `PENDING` database record is created before broadcasting, the hash
+is saved as soon as WDK returns it, and WDK polls for confirmed finality for a
+maximum of 30 seconds. The record is then marked `SUCCESS` or `FAILED`.
+
+### Wallet API
+
+All routes are server-side Node.js route handlers; do not call WDK from the
+browser or expose `WDK_WALLET_SEED`.
+
+These routes are private by default. Set a high-entropy `INTERNAL_API_KEY` in
+the server environment and provide it only from trusted backend callers as
+`X-AgentPay-Internal-Key`; a missing or incorrect key is rejected. This is not
+a browser session credential and must never be exposed in frontend code.
+
+```text
+GET  /api/wallet?agentId=<uuid>                 # wallet metadata + cached USD₮ balance
+GET  /api/wallet/transactions?agentId=<uuid>    # latest 50 transfers, newest first
+POST /api/wallet/transfer                       # sends and confirms a direct USD₮ payment
+```
+
+Example transfer body:
+
+```json
+{
+  "agentId": "your-agent-uuid",
+  "recipient": "0x1234567890123456789012345678901234567890",
+  "amount": "0.03"
+}
+```
+
+The transaction-history endpoint reads AgentPay's `transactions` audit table,
+so it remains available even when an external chain indexer is not configured.
+It returns an empty array for an agent with no payments.
+
+WDK references: [Core SDK documentation](https://docs.wdk.tether.io/sdk/core-module),
+[EVM wallet documentation](https://docs.wdk.tether.io/sdk/wallet-modules/wallet-evm),
+and the [WDK CLI guide](https://docs.wdk.tether.io/cli/guides/get-started/).
+
+## Security controls
+
+- Financial and health routes fail closed, use constant-time internal-key
+  comparison, reject cross-origin write requests, restrict JSON body size and
+  reject unknown request fields.
+- Transfers validate identifiers and monetary strings, then re-read policy,
+  recipient restrictions, per-payment cap, daily spending and balance directly
+  before WDK is invoked. A missing or ambiguous policy denies payment.
+- Responses containing wallet/health data are `no-store`; error responses do
+  not disclose configuration, RPC or database details. Browser security headers
+  include CSP, frame denial, MIME sniffing prevention, referrer restrictions and
+  a restrictive permissions policy.
+- Rate limiting is in-process for the hackathon runtime (30 reads/minute and 5
+  transfer attempts/minute per client). Production multi-instance deployment
+  needs a shared edge/datastore limiter.
 
 ## Security notes
 
