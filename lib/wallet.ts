@@ -7,6 +7,7 @@ import {
 } from "@/lib/wdk-client";
 import type { AgentEvent, Transaction } from "@/lib/types";
 import { evaluatePaymentPolicy } from "@/lib/payment-policy";
+import { getDailySpending } from "@/lib/guardrails";
 
 const BALANCE_CACHE_TTL_MS = 7_500;
 const USDT_DECIMALS = Number(process.env.USDT_DECIMALS ?? "6");
@@ -34,13 +35,22 @@ export interface SendUsdtPaymentInput {
   taskId?: string;
   /** Direct payments are the default; x402 callers should pass x402_payment. */
   type?: "direct_transfer" | "x402_payment";
+  /** Hostname of the API being paid — threaded into policy's domain check for x402_payment. */
+  domain?: string;
+  /** Short human-readable reason recorded on the audit event. */
+  reason?: string;
 }
 
-export interface SendUsdtPaymentResult {
-  transactionId: string;
-  hash: string;
-  status: "SUCCESS";
-  confirmedAt: string;
+export type SendUsdtPaymentResult =
+  | { status: "SUCCESS"; transactionId: string; hash: string; confirmedAt: string }
+  | { status: "AWAITING_APPROVAL"; transactionId: string; approvalId: string; reason: string };
+
+/** Thrown when the policy engine hard-rejects a payment (as opposed to requiring approval). */
+export class PaymentPolicyError extends Error {
+  constructor(message: string, public readonly reason: string) {
+    super(message);
+    this.name = "PaymentPolicyError";
+  }
 }
 
 let cachedBalance: { value: UsdtBalance; expiresAt: number } | null = null;
@@ -93,6 +103,74 @@ async function logEvent(agentId: string, eventType: AgentEvent["event_type"], de
     details,
   });
   if (error) throw new Error(`Could not write wallet audit event: ${error.message}`);
+}
+
+async function markTransactionFailed(agentId: string, transactionId: string, reason: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  await supabase.from("transactions").update({ status: "FAILED" }).eq("id", transactionId);
+  await logEvent(agentId, "payment_failed", { transactionId, reason }).catch(() => undefined);
+}
+
+/**
+ * Broadcasts an already-recorded PENDING transaction row and waits for
+ * confirmed finality. Shared by sendUsdtPayment's APPROVED path and
+ * executeApprovedTransfer (the post-human-approval path) so the WDK
+ * transfer / confirmation / event-logging code isn't duplicated.
+ */
+async function broadcastAndConfirm(params: {
+  transactionId: string;
+  agentId: string;
+  recipient: string;
+  amountBaseUnits: bigint;
+  amountDisplay: string;
+}): Promise<{ hash: string; confirmedAt: string }> {
+  const supabase = getSupabaseClient();
+  try {
+    await logEvent(params.agentId, "payment_started", {
+      amount: params.amountDisplay,
+      recipient: params.recipient,
+      transactionId: params.transactionId,
+    });
+    const account = await getAgentAccount();
+    const transfer = await account.transfer({
+      token: tokenAddress(),
+      recipient: params.recipient,
+      amount: params.amountBaseUnits,
+    });
+    const { error: hashError } = await supabase
+      .from("transactions")
+      .update({ tx_hash: transfer.hash })
+      .eq("id", params.transactionId);
+    if (hashError) throw new Error(`Payment broadcast but hash was not persisted: ${hashError.message}`);
+
+    const receipt = await account.waitForTransaction(transfer.hash, {
+      target: "confirmed",
+      timeout: 30_000,
+      interval: 2_000,
+    });
+    if (receipt.success !== true) throw new Error("USD₮ transfer was dropped or reverted.");
+
+    const { error: successError } = await supabase
+      .from("transactions")
+      .update({ status: "SUCCESS" })
+      .eq("id", params.transactionId);
+    if (successError) throw new Error(`Payment confirmed but audit status was not updated: ${successError.message}`);
+    await logEvent(params.agentId, "payment_confirmed", {
+      transactionId: params.transactionId,
+      hash: transfer.hash,
+      amount: params.amountDisplay,
+      recipient: params.recipient,
+    });
+    cachedBalance = null;
+    return { hash: transfer.hash, confirmedAt: new Date().toISOString() };
+  } catch (error) {
+    await markTransactionFailed(
+      params.agentId,
+      params.transactionId,
+      error instanceof Error ? error.message : String(error)
+    );
+    throw error;
+  }
 }
 
 /** Initializes WDK from the test-only seed and exposes the connected EVM account metadata. */
@@ -170,8 +248,11 @@ export async function getTransactionHistory(agentId: string): Promise<Transactio
 }
 
 /**
- * Sends ERC-20 USD₮ with WDK, records the hash immediately, then waits at most
- * 30 seconds for confirmed finality before marking the local audit row successful.
+ * Evaluates policy and either sends ERC-20 USD₮ immediately (APPROVED),
+ * throws PaymentPolicyError (REJECTED), or creates a PENDING transaction +
+ * PENDING approval and pauses the agent (REQUIRES_APPROVAL) — never both
+ * failing AND requiring approval silently: callers can tell all three
+ * outcomes apart.
  */
 export async function sendUsdtPayment(input: SendUsdtPaymentInput): Promise<SendUsdtPaymentResult> {
   if (!EVM_ADDRESS.test(input.recipient)) throw new Error("Recipient must be a valid EVM address.");
@@ -181,87 +262,125 @@ export async function sendUsdtPayment(input: SendUsdtPaymentInput): Promise<Send
   }
   paymentInFlight = true;
   try {
-  // This is deliberately adjacent to the WDK call path: LLM/API input may never
-  // reuse a stale approval or bypass a policy decision made earlier in a task.
-  const policy = await evaluatePaymentPolicy({
-    agentId: input.agentId,
-    recipient: input.recipient,
-    amountBaseUnits,
-    decimals: USDT_DECIMALS,
-  });
-  if (policy.decision !== "APPROVED") throw new Error(`Payment denied: ${policy.reason}`);
-
-  const balance = await getUsdtBalance();
-  if (amountBaseUnits > BigInt(balance.balanceBaseUnits)) {
-    throw new Error("Insufficient USD₮ balance for this payment.");
-  }
-
-  const supabase = getSupabaseClient();
-  const { data: pending, error: insertError } = await supabase
-    .from("transactions")
-    .insert({
-      agent_id: input.agentId,
-      task_id: input.taskId ?? null,
-      type: input.type ?? "direct_transfer",
-      amount: fromBaseUnits(amountBaseUnits, USDT_DECIMALS),
+    // This is deliberately adjacent to the WDK call path: LLM/API input may never
+    // reuse a stale approval or bypass a policy decision made earlier in a task.
+    const policy = await evaluatePaymentPolicy({
+      agentId: input.agentId,
       recipient: input.recipient,
-      status: "PENDING",
-    })
-    .select("id")
-    .single();
-  if (insertError || !pending) throw new Error(`Could not create payment record: ${insertError?.message ?? "no record returned"}`);
+      amountBaseUnits,
+      decimals: USDT_DECIMALS,
+      domain: input.domain,
+    });
+    if (policy.decision === "REJECTED") {
+      throw new PaymentPolicyError(`Payment denied: ${policy.reason}`, policy.reason);
+    }
 
+    const balance = await getUsdtBalance();
+    if (amountBaseUnits > BigInt(balance.balanceBaseUnits)) {
+      throw new Error("Insufficient USD₮ balance for this payment.");
+    }
+
+    const supabase = getSupabaseClient();
+    const amountDisplay = fromBaseUnits(amountBaseUnits, USDT_DECIMALS);
+    const { data: pending, error: insertError } = await supabase
+      .from("transactions")
+      .insert({
+        agent_id: input.agentId,
+        task_id: input.taskId ?? null,
+        type: input.type ?? "direct_transfer",
+        amount: amountDisplay,
+        recipient: input.recipient,
+        status: "PENDING",
+      })
+      .select("id")
+      .single();
+    if (insertError || !pending) {
+      throw new Error(`Could not create payment record: ${insertError?.message ?? "no record returned"}`);
+    }
+
+    if (policy.decision === "REQUIRES_APPROVAL") {
+      const { data: approval, error: approvalError } = await supabase
+        .from("approvals")
+        .insert({ transaction_id: pending.id, status: "PENDING" })
+        .select("id")
+        .single();
+      if (approvalError || !approval) {
+        throw new Error(`Could not create approval request: ${approvalError?.message ?? "no record returned"}`);
+      }
+      const { error: agentStatusError } = await supabase
+        .from("agents")
+        .update({ status: "AWAITING_APPROVAL" })
+        .eq("id", input.agentId);
+      if (agentStatusError) throw new Error(`Could not update agent status: ${agentStatusError.message}`);
+      await logEvent(input.agentId, "approval_requested", {
+        transactionId: pending.id,
+        approvalId: approval.id,
+        amount: amountDisplay,
+        recipient: input.recipient,
+        reason: policy.reason,
+        context: input.reason,
+      });
+      return {
+        status: "AWAITING_APPROVAL",
+        transactionId: pending.id,
+        approvalId: approval.id,
+        reason: policy.reason,
+      };
+    }
+
+    const { hash, confirmedAt } = await broadcastAndConfirm({
+      transactionId: pending.id,
+      agentId: input.agentId,
+      recipient: input.recipient,
+      amountBaseUnits,
+      amountDisplay,
+    });
+    return { status: "SUCCESS", transactionId: pending.id, hash, confirmedAt };
+  } finally {
+    paymentInFlight = false;
+  }
+}
+
+/**
+ * Executes the on-chain transfer for a transaction a human already approved.
+ * Does NOT re-run the full policy engine — a human's explicit per-transaction
+ * approval overrides the automated recipient/domain/per-tx checks for this one
+ * instance. It DOES re-check the daily budget and current balance, since both
+ * are facts that can change while an approval sits pending.
+ */
+export async function executeApprovedTransfer(input: {
+  transactionId: string;
+  agentId: string;
+  recipient: string;
+  amount: string;
+}): Promise<{ hash: string; confirmedAt: string }> {
+  const amountBaseUnits = assertValidAmount(input.amount);
+  if (paymentInFlight) {
+    throw new Error("Another payment from this wallet is already being evaluated.");
+  }
+  paymentInFlight = true;
   try {
-    await logEvent(input.agentId, "payment_started", {
-      amount: input.amount,
-      recipient: input.recipient,
-      transactionId: pending.id,
-    });
-    const account = await getAgentAccount();
-    const transfer = await account.transfer({
-      token: tokenAddress(),
-      recipient: input.recipient,
-      amount: amountBaseUnits,
-    });
-    const { error: hashError } = await supabase
-      .from("transactions")
-      .update({ tx_hash: transfer.hash })
-      .eq("id", pending.id);
-    if (hashError) throw new Error(`Payment broadcast but hash was not persisted: ${hashError.message}`);
+    const spending = await getDailySpending(input.agentId, USDT_DECIMALS);
+    if (spending.spentBaseUnits + amountBaseUnits > spending.dailyLimitBaseUnits) {
+      const reason = "Daily budget was exceeded by other payments while this approval was pending.";
+      await markTransactionFailed(input.agentId, input.transactionId, reason);
+      throw new Error(reason);
+    }
 
-    const receipt = await account.waitForTransaction(transfer.hash, {
-      target: "confirmed",
-      timeout: 30_000,
-      interval: 2_000,
-    });
-    if (receipt.success !== true) throw new Error("USD₮ transfer was dropped or reverted.");
+    const balance = await getUsdtBalance();
+    if (amountBaseUnits > BigInt(balance.balanceBaseUnits)) {
+      const reason = "Insufficient USD₮ balance for this payment.";
+      await markTransactionFailed(input.agentId, input.transactionId, reason);
+      throw new Error(reason);
+    }
 
-    const { error: successError } = await supabase
-      .from("transactions")
-      .update({ status: "SUCCESS" })
-      .eq("id", pending.id);
-    if (successError) throw new Error(`Payment confirmed but audit status was not updated: ${successError.message}`);
-    await logEvent(input.agentId, "payment_confirmed", {
-      transactionId: pending.id,
-      hash: transfer.hash,
-      amount: input.amount,
+    return await broadcastAndConfirm({
+      transactionId: input.transactionId,
+      agentId: input.agentId,
       recipient: input.recipient,
+      amountBaseUnits,
+      amountDisplay: fromBaseUnits(amountBaseUnits, USDT_DECIMALS),
     });
-    cachedBalance = null;
-    return {
-      transactionId: pending.id,
-      hash: transfer.hash,
-      status: "SUCCESS",
-      confirmedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    await supabase.from("transactions").update({ status: "FAILED" }).eq("id", pending.id);
-    await logEvent(input.agentId, "payment_failed", {
-      transactionId: pending.id,
-      reason: error instanceof Error ? error.message : String(error),
-    }).catch(() => undefined);
-    throw error;
-  }
   } finally {
     paymentInFlight = false;
   }

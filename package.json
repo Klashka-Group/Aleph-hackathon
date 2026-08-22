@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test tests/milestone-regression.test.mts tests/x402-parser.test.mts",
+    "test": "tsx --test tests/milestone-regression.test.mts tests/x402-parser.test.mts tests/m2-m3-regression.test.mts",
     "wallet:create": "wdk wallet create --name agentpay-test --words 24",
     "wallet:unlock": "wdk wallet unlock --name agentpay-test --ttl 0",
     "wallet:address": "wdk get address --network sepolia --wallet agentpay-test --json",
@@ -44,6 +44,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.3.2",
     "tailwindcss": "^4",
+    "tsx": "^4.23.12",
     "typescript": "^5"
   },
   "engines": {
