@@ -1,13 +1,13 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase-client";
-import { DEFAULT_AGENT_MODEL, getClaudeClient } from "@/lib/claude-client";
+import { createAgentCompletion } from "@/lib/llm-client";
 import { AGENT_TOOLS } from "@/lib/agent-tools";
 import { buildSystemPrompt } from "@/lib/system-prompt";
 import { createExecutionContext, dispatchToolCall } from "@/lib/agent-tools-handlers";
 
 const MAX_ITERATIONS = 50;
-const MAX_CLAUDE_RETRIES = 3;
+const MAX_LLM_RETRIES = 3;
 
 export type AgentLoopOutcome =
   | { outcome: "COMPLETED"; result: string }
@@ -43,7 +43,7 @@ async function logEvent(
   if (error) throw new Error(`Could not write agent event: ${error.message}`);
 }
 
-async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_CLAUDE_RETRIES): Promise<T> {
+async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETRIES): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
@@ -61,17 +61,18 @@ async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_CLAUDE_R
 /**
  * Runs one task to completion, pause, iteration cap, or failure. Loads the
  * task+agent, builds the system prompt with the agent's real budget/
- * threshold, then calls Claude with AGENT_TOOLS in a loop, dispatching each
- * tool_use block via lib/agent-tools-handlers.ts. Stops the moment any tool
- * dispatch reports AWAITING_APPROVAL — the agent's own status was already
- * flipped inside lib/wallet.ts's sendUsdtPayment; this function just returns
- * without calling Claude again. Otherwise continues until the model stops
- * requesting tools (COMPLETED) or the iteration cap is hit.
+ * threshold, then calls the configured LLM (lib/llm-client.ts — Anthropic,
+ * Groq, or OpenAI, per LLM_PROVIDER) with AGENT_TOOLS in a loop, dispatching
+ * each tool_use block via lib/agent-tools-handlers.ts. Stops the moment any
+ * tool dispatch reports AWAITING_APPROVAL — the agent's own status was
+ * already flipped inside lib/wallet.ts's sendUsdtPayment; this function just
+ * returns without calling the model again. Otherwise continues until the
+ * model stops requesting tools (COMPLETED) or the iteration cap is hit.
  *
- * Everything from client construction onward runs inside one try/catch
- * (see runLoop below) so that ANY unexpected failure — not just a
- * messages.create() error — reliably marks the task FAILED / agent ERROR
- * instead of leaving a task stuck RUNNING forever with no audit trail.
+ * Everything from the first completion call onward runs inside one
+ * try/catch (see runLoop below) so that ANY unexpected failure — not just an
+ * LLM API error — reliably marks the task FAILED / agent ERROR instead of
+ * leaving a task stuck RUNNING forever with no audit trail.
  */
 export async function runAgentTask(taskId: string, allowedOrigin?: string): Promise<AgentLoopOutcome> {
   const supabase = getSupabaseClient();
@@ -122,13 +123,10 @@ async function runLoop(
 
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: task.title }];
   const context = createExecutionContext(task.agent_id, taskId, allowedOrigin);
-  const client = getClaudeClient();
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration += 1) {
     const response = await withRetry(() =>
-      client.messages.create({
-        model: DEFAULT_AGENT_MODEL,
-        max_tokens: 4096,
+      createAgentCompletion({
         system,
         messages,
         tools: AGENT_TOOLS,
