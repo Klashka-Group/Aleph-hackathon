@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AgentPay",
-  description: "A financial permission layer for autonomous AI agents, built on WDK.",
+  title: "KAI",
+  description: "KAI is a financial permission layer for autonomous AI agents, built on WDK.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -64,7 +64,7 @@ export async function GET(request: Request) {
       url: url.toString(),
       description: reason,
       mimeType: "application/json",
-      serviceName: "AgentPay Demo Data",
+      serviceName: "KAI Demo Data",
       tags: ["market-data", "demo"],
     },
     accepts: [
@@ -135,7 +135,7 @@ function marketData() {
     high24h: 3891.42,
     low24h: 3688.09,
     marketCap: 463_210_000_000,
-    source: "AgentPay deterministic demo feed",
+    source: "KAI deterministic demo feed",
     observedAt: new Date().toISOString(),
   };
 }

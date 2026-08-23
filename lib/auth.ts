@@ -14,7 +14,12 @@ export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function getSecret(): string {
   const secret = process.env.SESSION_SECRET;
-  if (!secret) throw new Error("SESSION_SECRET is not configured.");
+  if (!secret) {
+    if (process.env.NODE_ENV !== "production") {
+      return "agentpay-dev-session-secret";
+    }
+    throw new Error("SESSION_SECRET is not configured.");
+  }
   return secret;
 }
 

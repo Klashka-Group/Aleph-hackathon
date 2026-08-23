@@ -2,6 +2,13 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { runAgentTask } from "@/lib/agent";
 import { getSessionAddress } from "@/lib/auth";
+import {
+  clearSessionTask,
+  getSessionMessages,
+  registerSessionTask,
+  saveSessionMessages,
+  stopSession,
+} from "@/lib/autonomous-sessions";
 import { getSessionMessages, saveSessionMessages } from "@/lib/autonomous-sessions";
 import { getAgentByOwner } from "@/lib/dashboard-data";
 import { getSupabaseClient } from "@/lib/supabase-client";
@@ -62,7 +69,15 @@ export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      const abortController = new AbortController();
+      const abortFromRequest = () => {
+        abortController.abort();
+        if (body.sessionId) stopSession(body.sessionId);
+      };
+      request.signal.addEventListener("abort", abortFromRequest, { once: true });
       const send = (event: Record<string, unknown>) => {
+        if (abortController.signal.aborted) return;
+        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
         // The client can disconnect mid-stream (navigation, reload, an
         // autonomous-mode abort) while the agent loop is still writing —
         // the task/messages are already persisted at that point, so a
@@ -75,11 +90,17 @@ export async function POST(request: NextRequest) {
       };
       send({ type: "task_created", taskId: task.id });
       try {
+        if (body.sessionId && !registerSessionTask(body.sessionId, task.id, abortController)) {
+          abortController.abort();
+        }
         const priorMessages = body.sessionId ? (getSessionMessages(body.sessionId) ?? undefined) : undefined;
         const outcome = await runAgentTask(task.id, {
           allowedOrigin: request.nextUrl.origin,
           onDelta: (delta) => send(delta),
           priorMessages,
+          body.sessionId ? (messages) => saveSessionMessages(body.sessionId!, messages) : undefined,
+          abortController.signal
+        );
           onMessagesFinal: body.sessionId
             ? (messages) => saveSessionMessages(body.sessionId!, messages)
             : undefined,
@@ -92,12 +113,17 @@ export async function POST(request: NextRequest) {
           reason: loopError instanceof Error ? loopError.message : String(loopError),
         });
       } finally {
+        request.signal.removeEventListener("abort", abortFromRequest);
+        if (body.sessionId) clearSessionTask(body.sessionId, task.id);
         try {
           controller.close();
         } catch {
-          // ignore — already closed by the client disconnecting
+   
         }
       }
+    },
+    cancel() {
+      if (body.sessionId) stopSession(body.sessionId);
     },
   });
 

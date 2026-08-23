@@ -19,6 +19,7 @@ const MAX_LLM_RETRIES = 3;
 export type AgentLoopOutcome =
   | { outcome: "COMPLETED"; result: string }
   | { outcome: "AWAITING_APPROVAL"; transactionId: string; approvalId: string }
+  | { outcome: "STOPPED"; reason: string }
   | { outcome: "MAX_ITERATIONS_REACHED" }
   | { outcome: "FAILED"; reason: string };
 
@@ -37,6 +38,17 @@ interface AgentRow {
   approval_threshold: string | number;
   llm_provider: LlmProvider | null;
   llm_api_key_encrypted: string | null;
+}
+
+class AgentTaskStoppedError extends Error {
+  constructor() {
+    super("Task stopped by user.");
+    this.name = "AgentTaskStoppedError";
+  }
+}
+
+function throwIfStopped(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new AgentTaskStoppedError();
 }
 
 /** Decrypts this agent's Settings-configured LLM key, if any — falls back to the shared .env key when unset. */
@@ -102,12 +114,18 @@ export function parseAgentCheckpoint(value: unknown): AgentCheckpoint | null {
   return checkpoint as AgentCheckpoint;
 }
 
-async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETRIES): Promise<T> {
+async function withRetry<T>(
+  operation: () => Promise<T>,
+  attempts = MAX_LLM_RETRIES,
+  signal?: AbortSignal
+): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
+      throwIfStopped(signal);
       return await operation();
     } catch (error) {
+      if (signal?.aborted || error instanceof AgentTaskStoppedError) throw new AgentTaskStoppedError();
       lastError = error;
       if (attempt + 1 < attempts) {
         await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
@@ -135,6 +153,11 @@ async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETR
  */
 export async function runAgentTask(
   taskId: string,
+  allowedOrigin?: string,
+  onDelta?: (delta: StreamDelta) => void,
+  priorMessages?: Anthropic.MessageParam[],
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void,
+  signal?: AbortSignal
   options: RunAgentTaskOptions = {}
 ): Promise<AgentLoopOutcome> {
   const supabase = getSupabaseClient();
@@ -154,6 +177,7 @@ export async function runAgentTask(
     .eq("id", task.agent_id)
     .maybeSingle();
   if (agentError || !agent) return { outcome: "FAILED", reason: "Agent was not found." };
+  throwIfStopped(signal);
 
   if (task.status === "PENDING") {
     const { error } = await supabase.from("tasks").update({ status: "RUNNING" }).eq("id", taskId);
@@ -177,9 +201,24 @@ export async function runAgentTask(
       task as TaskRow,
       agent as AgentRow,
       taskId,
+      allowedOrigin,
+      onDelta,
+      priorMessages,
+      onMessagesFinal,
+      signal
       options
     );
   } catch (error) {
+    if (error instanceof AgentTaskStoppedError) {
+      const reason = error.message;
+      await supabase
+        .from("tasks")
+        .update({ status: "FAILED", result: reason, completed_at: new Date().toISOString() })
+        .eq("id", taskId);
+      await logEvent(task.agent_id, taskId, "task_failed", { reason: "stopped_by_user" }).catch(() => undefined);
+      await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+      return { outcome: "STOPPED", reason };
+    }
     const reason = error instanceof Error ? error.message : String(error);
     await supabase.from("tasks").update({ status: "FAILED", result: reason, checkpoint: null }).eq("id", taskId);
     await logEvent(task.agent_id, taskId, "task_failed", { reason }).catch(() => undefined);
@@ -202,6 +241,11 @@ async function runLoop(
   task: TaskRow,
   agent: AgentRow,
   taskId: string,
+  allowedOrigin?: string,
+  onDelta?: (delta: StreamDelta) => void,
+  priorMessages?: Anthropic.MessageParam[],
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void,
+  signal?: AbortSignal
   options: RunAgentTaskOptions
 ): Promise<AgentLoopOutcome> {
   const system = buildSystemPrompt({
@@ -256,6 +300,7 @@ async function runLoop(
         llmOverride
       )
     );
+    throwIfStopped(signal);
 
     messages.push({ role: "assistant", content: response.content });
 
@@ -290,7 +335,9 @@ async function runLoop(
     let halted: { transactionId: string; approvalId: string } | undefined;
 
     for (const toolUse of toolUseBlocks) {
+      throwIfStopped(signal);
       const dispatch = await dispatchToolCall(toolUse, context);
+      throwIfStopped(signal);
       toolResults.push(dispatch.result);
       if (dispatch.haltReason === "AWAITING_APPROVAL" && dispatch.approvalInfo) {
         halted = dispatch.approvalInfo;

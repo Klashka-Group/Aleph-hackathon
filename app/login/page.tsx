@@ -50,7 +50,7 @@ export default function LoginPage() {
         address,
         // SIWE's statement grammar only allows a restricted ASCII range (no
         // accented characters) — see @spruceid/siwe-parser's siwe-grammar.ts.
-        statement: "Sign in to the AgentPay dashboard.",
+        statement: "Sign in to the KAI dashboard.",
         uri: window.location.origin,
         version: "1",
         chainId: SEPOLIA_CHAIN_ID,
@@ -85,7 +85,7 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-6 p-8">
       <div className="flex flex-col items-center gap-2 text-center">
-        <span className="text-2xl font-semibold tracking-tight">AgentPay</span>
+        <span className="text-2xl font-semibold tracking-tight">KAI</span>
         <p className="text-sm text-muted-foreground">Conectá tu wallet para acceder al dashboard.</p>
       </div>
 

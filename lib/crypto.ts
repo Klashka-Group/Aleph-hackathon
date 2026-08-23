@@ -12,7 +12,12 @@ const IV_LENGTH = 12;
 
 function getKey(): Buffer {
   const secret = process.env.ENCRYPTION_KEY;
-  if (!secret) throw new Error("ENCRYPTION_KEY is not configured.");
+  if (!secret) {
+    if (process.env.NODE_ENV !== "production") {
+      return scryptSync("agentpay-dev-encryption-key", "agentpay-encryption-salt", 32);
+    }
+    throw new Error("ENCRYPTION_KEY is not configured.");
+  }
   // Derives a fixed 32-byte key regardless of the secret's own length/format
   // (openssl rand -hex 32 or any other reasonably-random string both work).
   return scryptSync(secret, "agentpay-encryption-salt", 32);

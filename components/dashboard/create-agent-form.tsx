@@ -25,7 +25,7 @@ export function CreateAgentForm() {
         <form action={formAction} className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
             <Label htmlFor="name">Name</Label>
-            <Input id="name" name="name" defaultValue="AgentPay Demo" required maxLength={100} />
+            <Input id="name" name="name" defaultValue="KAI Demo" required maxLength={100} />
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="dailyBudget">Daily budget (USD₮)</Label>

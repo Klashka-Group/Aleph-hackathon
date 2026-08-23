@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
+import path from "node:path";
 
 const nextConfig: NextConfig = {
+  turbopack: {
+    root: path.resolve(__dirname, ".."),
+  },
   async headers() {
     // Next/Turbopack's dev-mode client uses eval() for HMR and stack-trace
     // reconstruction (React's own error message: "React will never use
