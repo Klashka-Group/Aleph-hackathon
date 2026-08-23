@@ -50,6 +50,17 @@ const nextConfig: NextConfig = {
     "@tetherto/wdk-wallet",
     "@tetherto/wdk-wallet-evm",
   ],
+  // serverExternalPackages tells Next not to trace sodium-native at all, so
+  // Vercel's own output-file-tracing step (which decides what non-JS files
+  // get copied into the deployed function) never learns it needs the
+  // prebuilt native addon either — every route touching the WDK wallet
+  // 500s at runtime with "Cannot find addon '.'" (ADDON_NOT_FOUND) once the
+  // Turbopack bug above is fixed. Force-including it here is the documented
+  // fix for exactly this class of problem (see the "Common include
+  // patterns for native/runtime assets" example in Next's own output.md).
+  outputFileTracingIncludes: {
+    "/*": ["node_modules/sodium-native/**/*"],
+  },
 };
 
 export default nextConfig;
