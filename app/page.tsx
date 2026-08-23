@@ -8,45 +8,47 @@ import { TechnologyMarquee } from "@/components/landing/technology-marquee";
 
 export default function Home() {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-8 p-8">
-      <div className="flex flex-col items-center gap-3 text-center">
-        <Badge variant="secondary">Tether WDK Track 1</Badge>
-        <h1 className="text-3xl font-semibold tracking-tight">KAI</h1>
-        <p className="max-w-md text-muted-foreground">
-          KAI is a financial permission layer for autonomous AI agents — WDK-powered
-          wallet, spending policies, and human-in-the-loop approvals.
-        </p>
-      </div>
-
-      <div className="grid w-full max-w-2xl gap-4 sm:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Foundation</CardTitle>
-            <CardDescription>M0</CardDescription>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            Next.js, Supabase, WDK, Claude API
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Dashboard</CardTitle>
-            <CardDescription>M5</CardDescription>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            Coming next — see /dashboard
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Health check</CardTitle>
-            <CardDescription>/api/health</CardDescription>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            Verifies Claude, Supabase &amp; WDK wiring
-          </CardContent>
-        </Card>
-      </div>
+    <div className="relative isolate min-h-screen overflow-x-clip bg-background">
+      <LandingNavbar />
+      <main className="relative z-10 flex flex-1 flex-col">
+        <div className="relative isolate -mt-20 min-h-screen overflow-hidden pt-20">
+          <ColorBends
+            colors={["#6437bd"]}
+            rotation={90}
+            speed={0.2}
+            scale={1}
+            frequency={1}
+            mouseInfluence={0}
+            warpStrength={1}
+            noise={0.15}
+            parallax={0.5}
+            iterations={1}
+            intensity={1.5}
+            bandWidth={4}
+            fadeTop={0.95}
+            transparent
+            autoRotate={0}
+          />
+          <div className="pointer-events-none absolute inset-0 z-[1] opacity-75" aria-hidden="true">
+            <DotField
+              dotRadius={1.25}
+              dotSpacing={18}
+              cursorRadius={360}
+              bulgeStrength={42}
+              gradientFrom="rgba(100, 55, 189, 0.42)"
+              gradientTo="rgba(168, 85, 247, 0.2)"
+            />
+          </div>
+          <LandingHero />
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-56 bg-gradient-to-b from-transparent via-black/55 to-black sm:h-72"
+            aria-hidden="true"
+          />
+        </div>
+        <TechnologyMarquee />
+        <LandingBento />
+      </main>
+      <LandingFooter />
     </div>
   );
 }

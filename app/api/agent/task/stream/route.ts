@@ -9,7 +9,6 @@ import {
   saveSessionMessages,
   stopSession,
 } from "@/lib/autonomous-sessions";
-import { getSessionMessages, saveSessionMessages } from "@/lib/autonomous-sessions";
 import { getAgentByOwner } from "@/lib/dashboard-data";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { enforceRateLimit, noStoreJson, readJsonObject, requireSameOrigin } from "@/lib/security";
@@ -77,7 +76,6 @@ export async function POST(request: NextRequest) {
       request.signal.addEventListener("abort", abortFromRequest, { once: true });
       const send = (event: Record<string, unknown>) => {
         if (abortController.signal.aborted) return;
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
         // The client can disconnect mid-stream (navigation, reload, an
         // autonomous-mode abort) while the agent loop is still writing —
         // the task/messages are already persisted at that point, so a
@@ -98,12 +96,10 @@ export async function POST(request: NextRequest) {
           allowedOrigin: request.nextUrl.origin,
           onDelta: (delta) => send(delta),
           priorMessages,
-          body.sessionId ? (messages) => saveSessionMessages(body.sessionId!, messages) : undefined,
-          abortController.signal
-        );
           onMessagesFinal: body.sessionId
             ? (messages) => saveSessionMessages(body.sessionId!, messages)
             : undefined,
+          signal: abortController.signal,
         });
         send({ type: "done", ...outcome });
       } catch (loopError) {
@@ -118,7 +114,7 @@ export async function POST(request: NextRequest) {
         try {
           controller.close();
         } catch {
-   
+          // ignore — already closed by the client disconnecting
         }
       }
     },

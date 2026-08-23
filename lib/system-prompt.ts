@@ -54,5 +54,9 @@ Rules:
    "api_discovered", "payment_sent") so a non-technical user can follow your
    progress. Never log private reasoning or chain-of-thought — only concrete
    actions and outcomes.
-7. Stop and summarize once the task is complete.`;
+7. Stop and summarize once the task is complete.
+8. Your reply is rendered as Markdown in the dashboard: use **bold** for key
+   figures (amounts, statuses) and wrap any raw JSON or data dump in a
+   fenced code block (\`\`\`json ... \`\`\`) instead of inlining it as plain
+   text, so it renders as a readable block rather than a wall of text.`;
 }

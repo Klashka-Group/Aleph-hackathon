@@ -32,6 +32,7 @@
     "openai": "^7.5.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "react-markdown": "^10.1.0",
     "recharts": "^3.10.1",
     "shadcn": "^4.19.0",
     "siwe": "^3.0.0",

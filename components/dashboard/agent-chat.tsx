@@ -3,26 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Send, User } from "lucide-react";
+import { Send, Square, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { KaiSpriteAnimation } from "@/components/kai-sprite-animation";
+import { MarkdownText } from "@/components/dashboard/markdown-text";
 import { cn } from "@/lib/utils";
 import type { AgentStatus, Task } from "@/lib/types";
-
-const QUICK_ACTIONS = [
-  { label: "Ver mi balance", title: "What is my current USD₮ wallet balance?" },
-  {
-    label: "Enviar pago de prueba",
-    title: "Send 0.01 USD₮ to 0x000000000000000000000000000000000000dEaD.",
-  },
-  {
-    label: "Pagar una API (x402)",
-    title:
-      "Find and pay for the data at /api/paid-data?scenario_id=small. Your task budget is $0.10.",
-  },
-];
 
 // Fed as the task title on every autonomous-mode round — the model decides
 // the concrete action itself (which tool, which API, whether to pay) rather
@@ -121,7 +108,7 @@ function TaskExchange({ task, agentStatus }: { task: Task; agentStatus: AgentSta
             Trabajando…
           </span>
         ) : (
-          (task.result ?? (task.status === "COMPLETED" ? "Listo." : "Sin resultado."))
+          <MarkdownText text={task.result ?? (task.status === "COMPLETED" ? "Listo." : "Sin resultado.")} />
         )}
       </Bubble>
     </div>
@@ -137,12 +124,12 @@ function StreamingExchange({ task }: { task: StreamingTask }) {
         {task.error ? (
           task.error
         ) : task.text ? (
-          <span>
-            {task.text}
+          <div>
+            <MarkdownText text={task.text} />
             {!task.done && (
               <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-current align-text-bottom" />
             )}
-          </span>
+          </div>
         ) : (
           <span className="flex items-center gap-2 text-muted-foreground">
             <span className="size-2 animate-pulse rounded-full bg-primary" />
@@ -171,14 +158,13 @@ function AutonomousRoundRow({ round }: { round: AutonomousRound }) {
         )}
       </div>
       <ToolChips tools={round.toolCalls} />
-      <p className={cn("break-words whitespace-pre-wrap", round.error && "text-destructive")}>
-        {round.error ?? round.text ?? (!round.done ? "Pensando…" : "")}
-      </p>
+      <div className={cn("break-words", round.error && "text-destructive")}>
+        {round.error ? round.error : round.text ? <MarkdownText text={round.text} /> : !round.done ? "Pensando…" : ""}
+      </div>
     </div>
   );
 }
 
-function AutonomousOverlay({ log, onStop }: { log: AutonomousRound[]; onStop: () => void }) {
 const SPRITE_FRAME_INTERVAL_MS = 180;
 
 function SpriteAnimation({ frames }: { frames: string[] }) {
@@ -200,7 +186,15 @@ function SpriteAnimation({ frames }: { frames: string[] }) {
   );
 }
 
-function AutonomousOverlay({ log, frames }: { log: AutonomousRound[]; frames: string[] }) {
+function AutonomousOverlay({
+  log,
+  frames,
+  onStop,
+}: {
+  log: AutonomousRound[];
+  frames: string[];
+  onStop: () => void;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -210,24 +204,20 @@ function AutonomousOverlay({ log, frames }: { log: AutonomousRound[]; frames: st
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
       <div className="flex shrink-0 items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm font-medium text-primary">
-          <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-          Ejecutando tareas de forma autónoma…
+        <div className="flex items-center gap-3">
+          <SpriteAnimation frames={frames} />
+          <div className="flex items-center gap-2 text-sm font-medium text-primary">
+            {frames.length === 0 && (
+              <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            )}
+            Ejecutando tareas de forma autónoma…
+          </div>
         </div>
         <Button type="button" size="sm" variant="destructive" onClick={onStop} className="shrink-0 gap-1.5">
           <Square className="size-3.5" />
           Detener
         </Button>
-      <div className="flex shrink-0 items-center gap-3">
-        <SpriteAnimation frames={frames} />
-        <div className="flex items-center gap-2 text-sm font-medium text-primary">
-          {frames.length === 0 && (
-            <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-          )}
-          Ejecutando tareas de forma autónoma…
-        </div>
       </div>
-      <KaiSpriteAnimation />
       <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         {log.length === 0 && <p className="text-sm text-muted-foreground">Iniciando…</p>}
         {log.map((round) => (
@@ -498,7 +488,7 @@ export function AgentChat({
         <span className="flex items-center gap-2 text-sm font-medium">
           {/* eslint-disable-next-line @next/next/no-img-element -- fixed decorative mascot icon */}
           <img src="/frames/frame1.png" alt="" className="size-5 object-contain" draggable={false} />
-          Agente
+          KAI
         </span>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           Modo autónomo
@@ -507,7 +497,7 @@ export function AgentChat({
       </div>
 
       {autonomous ? (
-        <AutonomousOverlay log={autonomousLog} frames={frames} />
+        <AutonomousOverlay log={autonomousLog} frames={frames} onStop={() => void stopAutonomousMode()} />
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
@@ -515,7 +505,7 @@ export function AgentChat({
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
                 {/* eslint-disable-next-line @next/next/no-img-element -- fixed decorative mascot icon */}
                 <img src="/frames/frame1.png" alt="" className="size-12 object-contain opacity-60" draggable={false} />
-                <p className="text-sm">Escribile una tarea al agente o probá un botón de abajo.</p>
+                <p className="text-sm">Escribile una tarea al agente para empezar.</p>
               </div>
             )}
             {ordered.map((task) => (
@@ -530,27 +520,9 @@ export function AgentChat({
             <p className="shrink-0 border-t bg-destructive/10 px-4 py-2 text-xs text-destructive">{formError}</p>
           )}
 
-          <div className="flex shrink-0 flex-wrap gap-2 border-t px-3 pt-3">
-            {QUICK_ACTIONS.map((action) => (
-              <button
-                key={action.label}
-                type="button"
-                disabled={pending}
-                onClick={() => {
-                  if (!textareaRef.current) return;
-                  textareaRef.current.value = action.title;
-                  textareaRef.current.focus();
-                }}
-                className="rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/20 disabled:pointer-events-none disabled:opacity-50"
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>
-
           <form
             ref={formRef}
-            className="flex shrink-0 items-end gap-2 p-3 pt-2"
+            className="flex shrink-0 items-end gap-2 border-t p-3 pt-2"
             onSubmit={(event) => {
               event.preventDefault();
               const value = textareaRef.current?.value.trim();
@@ -561,7 +533,7 @@ export function AgentChat({
           >
             <Textarea
               ref={textareaRef}
-              placeholder="Pedile algo al agente… (probá un botón de arriba para ver la autonomía en acción)"
+              placeholder="Pedile algo al agente…"
               required
               maxLength={500}
               disabled={pending}
