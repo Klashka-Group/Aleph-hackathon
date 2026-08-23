@@ -81,17 +81,17 @@ export async function dispatchToolCall(
   try {
     switch (toolUse.name) {
       case "get_crypto_price":
-        return await handleGetCryptoPrice(toolUse, context);
+        return await handleGetCryptoPrice(toolUse, context, dependencies);
       case "get_testnet_balance":
-        return await handleGetTestnetBalance(toolUse, context);
+        return await handleGetTestnetBalance(toolUse, context, dependencies);
       case "get_testnet_portfolio":
-        return await handleGetTestnetPortfolio(toolUse, context);
+        return await handleGetTestnetPortfolio(toolUse, context, dependencies);
       case "buy_crypto_testnet":
-        return await handleBuyCryptoTestnet(toolUse, context);
+        return await handleBuyCryptoTestnet(toolUse, context, dependencies);
       case "sell_crypto_testnet":
-        return await handleSellCryptoTestnet(toolUse, context);
+        return await handleSellCryptoTestnet(toolUse, context, dependencies);
       case "get_testnet_orders":
-        return await handleGetTestnetOrders(toolUse, context);
+        return await handleGetTestnetOrders(toolUse, context, dependencies);
       case "get_wallet_balance":
         return await handleGetWalletBalance(toolUse, context, dependencies);
       case "check_policy":
@@ -171,40 +171,44 @@ function formatToolError(error: unknown): string {
 async function logBinanceEvent(
   context: AgentExecutionContext,
   eventType: string,
-  details: Record<string, unknown>
+  details: Record<string, unknown>,
+  dependencies: AgentToolDependencies
 ): Promise<void> {
   await logEvent(context.agentId, context.taskId, eventType, {
     environment: "Binance Spot Testnet",
     ...details,
-  });
+  }, dependencies);
 }
 
 async function handleGetCryptoPrice(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const symbol = requireTestnetSymbol(input);
   const price = await new BinanceTestnetClient().getPrice(symbol);
-  await logBinanceEvent(context, "market_data_checked", { symbol, price: price.price });
+  await logBinanceEvent(context, "market_data_checked", { symbol, price: price.price }, dependencies);
   return { result: toolResult(toolUse.id, testnetResult({ type: "MARKET_DATA", ...price })) };
 }
 
 async function handleGetTestnetBalance(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const balances = await new BinanceTestnetClient().getBalances();
-  await logBinanceEvent(context, "testnet_balance_checked", { assetCount: balances.length });
+  await logBinanceEvent(context, "testnet_balance_checked", { assetCount: balances.length }, dependencies);
   return { result: toolResult(toolUse.id, testnetResult({ type: "BALANCES", balances })) };
 }
 
 async function handleGetTestnetPortfolio(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const balances = await new BinanceTestnetClient().getBalances();
-  await logBinanceEvent(context, "testnet_portfolio_checked", { assetCount: balances.length });
+  await logBinanceEvent(context, "testnet_portfolio_checked", { assetCount: balances.length }, dependencies);
   return {
     result: toolResult(
       toolUse.id,
@@ -220,7 +224,8 @@ async function handleGetTestnetPortfolio(
 
 async function handleBuyCryptoTestnet(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const symbol = requireTestnetSymbol(input);
@@ -230,12 +235,14 @@ async function handleBuyCryptoTestnet(
     symbol,
     tradeValueUsdt: amountUSDT,
     submit: (client) => client.placeMarketBuy(symbol, amountUSDT),
+    dependencies,
   });
 }
 
 async function handleSellCryptoTestnet(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const symbol = requireTestnetSymbol(input);
@@ -249,6 +256,7 @@ async function handleSellCryptoTestnet(
     tradeValueUsdt,
     submit: (testnetClient) => testnetClient.placeMarketSell(symbol, quantity),
     estimate: { quantity, referencePrice: price.price, estimatedValueUSDT: tradeValueUsdt },
+    dependencies,
   });
 }
 
@@ -261,6 +269,7 @@ async function executeTestnetTrade(
     tradeValueUsdt: string;
     submit: (client: BinanceTestnetClient) => Promise<import("@/lib/binance/client").BinanceOrder>;
     estimate?: Record<string, string>;
+    dependencies: AgentToolDependencies;
   }
 ): Promise<ToolDispatchResult> {
   await logBinanceEvent(context, "trade_requested", {
@@ -268,7 +277,7 @@ async function executeTestnetTrade(
     symbol: input.symbol,
     tradeValueUSDT: input.tradeValueUsdt,
     ...input.estimate,
-  });
+  }, input.dependencies);
   const policy = evaluateBinanceTradePolicy({
     action: input.action,
     symbol: input.symbol,
@@ -280,7 +289,7 @@ async function executeTestnetTrade(
       symbol: input.symbol,
       tradeValueUSDT: input.tradeValueUsdt,
       reason: policy.reason,
-    });
+    }, input.dependencies);
     return {
       result: toolResult(
         toolUse.id,
@@ -289,7 +298,7 @@ async function executeTestnetTrade(
       ),
     };
   }
-  await logBinanceEvent(context, "trade_policy_approved", { ...policy });
+  await logBinanceEvent(context, "trade_policy_approved", { ...policy }, input.dependencies);
 
   try {
     const order = await input.submit(new BinanceTestnetClient());
@@ -298,7 +307,7 @@ async function executeTestnetTrade(
       symbol: order.symbol,
       orderId: order.orderId,
       status: order.status,
-    });
+    }, input.dependencies);
     if (order.status === "FILLED") {
       await logBinanceEvent(context, "trade_filled", {
         action: input.action,
@@ -306,7 +315,7 @@ async function executeTestnetTrade(
         orderId: order.orderId,
         executedQty: order.executedQty,
         quoteQty: order.cummulativeQuoteQty,
-      });
+      }, input.dependencies);
     }
     return {
       result: toolResult(
@@ -328,14 +337,15 @@ async function executeTestnetTrade(
       action: input.action,
       symbol: input.symbol,
       reason: formatToolError(error),
-    }).catch(() => undefined);
+    }, input.dependencies).catch(() => undefined);
     return { result: toolResult(toolUse.id, formatToolError(error), true) };
   }
 }
 
 async function handleGetTestnetOrders(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const symbolValue = input.symbol;
@@ -345,12 +355,12 @@ async function handleGetTestnetOrders(
   if (orderId && !symbol) throw new Error('"symbol" is required when "orderId" is provided.');
   if (orderId) {
     const order = await client.getOrder(symbol!, orderId);
-    await logBinanceEvent(context, "testnet_order_checked", { symbol, orderId });
+    await logBinanceEvent(context, "testnet_order_checked", { symbol, orderId }, dependencies);
     return { result: toolResult(toolUse.id, testnetResult({ type: "ORDER", order })) };
   }
   const openOrders = await client.getOpenOrders(symbol);
   const recentTrades = symbol ? await client.getRecentTrades(symbol) : undefined;
-  await logBinanceEvent(context, "testnet_orders_checked", { symbol, openOrderCount: openOrders.length });
+  await logBinanceEvent(context, "testnet_orders_checked", { symbol, openOrderCount: openOrders.length }, dependencies);
   return { result: toolResult(toolUse.id, testnetResult({ type: "ORDERS", openOrders, recentTrades })) };
 }
 
