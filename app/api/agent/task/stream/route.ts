@@ -3,6 +3,7 @@ import { z } from "zod";
 import { runAgentTask } from "@/lib/agent";
 import { getSessionAddress } from "@/lib/auth";
 import { getSessionMessages, saveSessionMessages } from "@/lib/autonomous-sessions";
+import { getAgentByOwner } from "@/lib/dashboard-data";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { enforceRateLimit, noStoreJson, readJsonObject, requireSameOrigin } from "@/lib/security";
 
@@ -17,7 +18,7 @@ const bodySchema = z.object({
   // conversation — including every prior tool call/result — instead of
   // starting fresh. Absent for regular human-typed chat messages.
   sessionId: z.string().trim().min(1).max(200).optional(),
-});
+}).strict();
 
 /**
  * Browser-facing streaming sibling of /api/agent/task. Gated by the human
@@ -40,6 +41,14 @@ export async function POST(request: NextRequest) {
     return noStoreJson({ error: error instanceof Error ? error.message : "Invalid request body." }, { status: 400 });
   }
 
+  const ownAgent = await getAgentByOwner(sessionAddress);
+  if (!ownAgent || ownAgent.id !== body.agentId) {
+    return noStoreJson({ error: "This agent does not belong to your wallet." }, { status: 403 });
+  }
+  if (ownAgent.status === "RUNNING" || ownAgent.status === "AWAITING_APPROVAL") {
+    return noStoreJson({ error: "The agent is already handling a task." }, { status: 409 });
+  }
+
   const supabase = getSupabaseClient();
   const { data: task, error } = await supabase
     .from("tasks")
@@ -59,13 +68,14 @@ export async function POST(request: NextRequest) {
       send({ type: "task_created", taskId: task.id });
       try {
         const priorMessages = body.sessionId ? (getSessionMessages(body.sessionId) ?? undefined) : undefined;
-        const outcome = await runAgentTask(
-          task.id,
-          request.nextUrl.origin,
-          (delta) => send(delta),
+        const outcome = await runAgentTask(task.id, {
+          allowedOrigin: request.nextUrl.origin,
+          onDelta: (delta) => send(delta),
           priorMessages,
-          body.sessionId ? (messages) => saveSessionMessages(body.sessionId!, messages) : undefined
-        );
+          onMessagesFinal: body.sessionId
+            ? (messages) => saveSessionMessages(body.sessionId!, messages)
+            : undefined,
+        });
         send({ type: "done", ...outcome });
       } catch (loopError) {
         send({

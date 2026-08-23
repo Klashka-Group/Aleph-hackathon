@@ -26,6 +26,7 @@ export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type EventType =
   // system
   | "task_started"
+  | "task_resumed"
   | "task_completed"
   | "task_failed"
   | "agent_status_changed"
@@ -70,6 +71,7 @@ export interface Task {
   created_at: string;
   completed_at: string | null;
   result: string | null;
+  checkpoint?: Record<string, unknown> | null;
 }
 
 export interface Transaction {
@@ -86,6 +88,7 @@ export interface Transaction {
 export interface AgentEvent {
   id: string;
   agent_id: string;
+  task_id: string | null;
   event_type: EventType;
   details: Record<string, unknown> | null;
   timestamp: string;

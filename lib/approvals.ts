@@ -1,6 +1,7 @@
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { executeApprovedTransfer } from "@/lib/wallet";
 import type { ApprovalStatus, TransactionStatus, TransactionType } from "@/lib/types";
+import { logAgentEvent, setAgentStatus } from "@/lib/agent-events";
 
 export interface PendingApproval {
   id: string;
@@ -98,18 +99,20 @@ export async function getApproval(approvalId: string): Promise<PendingApproval |
   return data ? toPendingApproval(data as unknown as ApprovalRow) : null;
 }
 
-async function logEvent(agentId: string, eventType: string, details: Record<string, unknown>) {
-  const { error } = await getSupabaseClient().from("events").insert({
-    agent_id: agentId,
-    event_type: eventType,
-    details,
-  });
-  if (error) throw new Error(`Could not write approval audit event: ${error.message}`);
+async function logEvent(
+  agentId: string,
+  taskId: string | null,
+  eventType: string,
+  details: Record<string, unknown>
+) {
+  await logAgentEvent({ agentId, taskId, eventType, details });
 }
 
 export interface DecideApprovalResult {
   approvalId: string;
   transactionId: string;
+  agentId: string;
+  taskId: string | null;
   approvalStatus: "APPROVED" | "REJECTED";
   transactionStatus: "SUCCESS" | "FAILED";
   hash?: string;
@@ -140,58 +143,85 @@ export async function decideApproval(input: {
   const nextAgentStatus = taskId ? "RUNNING" : "IDLE";
 
   if (input.decision === "REJECTED") {
-    const { error: approvalError } = await supabase
+    const { data: decided, error: approvalError } = await supabase
       .from("approvals")
       .update({ status: "REJECTED", approved_by: input.approvedBy, approved_at: decidedAt, memo: input.memo ?? null })
       .eq("id", input.approvalId)
-      .eq("status", "PENDING");
+      .eq("status", "PENDING")
+      .select("id")
+      .maybeSingle();
     if (approvalError) throw new Error(`Could not record rejection: ${approvalError.message}`);
+    if (!decided) throw new ApprovalAlreadyDecidedError("Approval was already decided.");
     const { error: txError } = await supabase
       .from("transactions")
       .update({ status: "FAILED" })
       .eq("id", approval.transactionId);
     if (txError) throw new Error(`Could not update transaction after rejection: ${txError.message}`);
-    await logEvent(agentId, "approval_denied", {
+    await logEvent(agentId, taskId, "approval_denied", {
       transactionId: approval.transactionId,
       approvalId: input.approvalId,
       approvedBy: input.approvedBy,
       memo: input.memo,
     });
-    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    await setAgentStatus(
+      {
+        agentId,
+        taskId,
+        status: nextAgentStatus,
+        previousStatus: "AWAITING_APPROVAL",
+        reason: "approval_rejected",
+      },
+      supabase
+    );
     return {
       approvalId: input.approvalId,
       transactionId: approval.transactionId,
+      agentId,
+      taskId,
       approvalStatus: "REJECTED",
       transactionStatus: "FAILED",
     };
   }
 
-  const { error: approvalError } = await supabase
+  const { data: decided, error: approvalError } = await supabase
     .from("approvals")
     .update({ status: "APPROVED", approved_by: input.approvedBy, approved_at: decidedAt, memo: input.memo ?? null })
     .eq("id", input.approvalId)
-    .eq("status", "PENDING");
+    .eq("status", "PENDING")
+    .select("id")
+    .maybeSingle();
   if (approvalError) throw new Error(`Could not record approval: ${approvalError.message}`);
-  await logEvent(agentId, "approval_granted", {
+  if (!decided) throw new ApprovalAlreadyDecidedError("Approval was already decided.");
+  await logEvent(agentId, taskId, "approval_granted", {
     transactionId: approval.transactionId,
     approvalId: input.approvalId,
     approvedBy: input.approvedBy,
     memo: input.memo,
   });
 
-  if (!recipient) throw new Error("Approved transaction is missing a recipient.");
-
   try {
+    if (!recipient) throw new Error("Approved transaction is missing a recipient.");
     const { hash, confirmedAt } = await executeApprovedTransfer({
       transactionId: approval.transactionId,
       agentId,
       recipient,
       amount,
     });
-    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    await setAgentStatus(
+      {
+        agentId,
+        taskId,
+        status: nextAgentStatus,
+        previousStatus: "AWAITING_APPROVAL",
+        reason: "approval_executed",
+      },
+      supabase
+    );
     return {
       approvalId: input.approvalId,
       transactionId: approval.transactionId,
+      agentId,
+      taskId,
       approvalStatus: "APPROVED",
       transactionStatus: "SUCCESS",
       hash,
@@ -199,12 +229,28 @@ export async function decideApproval(input: {
     };
   } catch (error) {
     // The human's APPROVED decision stands regardless of execution outcome —
-    // executeApprovedTransfer already marked the transaction FAILED and
-    // logged payment_failed; only the agent's status needs to be released here.
-    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    // Keep the payment record terminal even if validation failed before the
+    // wallet helper could mark it, then release the agent for continuation.
+    await supabase
+      .from("transactions")
+      .update({ status: "FAILED" })
+      .eq("id", approval.transactionId)
+      .eq("status", "PENDING");
+    await setAgentStatus(
+      {
+        agentId,
+        taskId,
+        status: nextAgentStatus,
+        previousStatus: "AWAITING_APPROVAL",
+        reason: "approved_payment_failed",
+      },
+      supabase
+    );
     return {
       approvalId: input.approvalId,
       transactionId: approval.transactionId,
+      agentId,
+      taskId,
       approvalStatus: "APPROVED",
       transactionStatus: "FAILED",
       failureReason: error instanceof Error ? error.message : String(error),

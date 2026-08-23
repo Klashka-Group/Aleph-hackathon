@@ -56,7 +56,7 @@ test("M3: createExecutionContext starts with an empty pendingX402 map", () => {
   assert.equal(context.pendingX402.size, 0);
 });
 
-test("M6: full approved x402 tool flow pays, retries, returns data, and leaves an observable event trail", async () => {
+test("M6: full human-approved x402 flow pays, resumes, retries, and leaves an observable event trail", async () => {
   const startedAt = performance.now();
   const agentId = "00000000-0000-4000-8000-000000000001";
   const taskId = "00000000-0000-4000-8000-000000000002";
@@ -117,12 +117,12 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
     }),
     sendUsdtPayment: async (input) => {
       paymentInput = input;
-      events.push("payment_started", "payment_confirmed");
+      events.push("approval_requested");
       return {
-        status: "SUCCESS" as const,
+        status: "AWAITING_APPROVAL" as const,
         transactionId: "00000000-0000-4000-8000-000000000004",
-        hash: txHash,
-        confirmedAt: new Date().toISOString(),
+        approvalId: "00000000-0000-4000-8000-000000000005",
+        reason: "Every payment requires human approval before it executes.",
       };
     },
     makeX402Request: async (input) => {
@@ -181,11 +181,11 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
     dependencies
   );
   assert.deepEqual(JSON.parse(textResult(policy)), {
-    decision: "APPROVED",
-    reason: "Approved by current policy.",
+    decision: "REQUIRES_APPROVAL",
+    reason: "Every payment requires human approval before it executes.",
   });
 
-  await dispatchToolCall(
+  const payment = await dispatchToolCall(
     toolUse("payment-1", "send_payment", {
       amount: "0.03",
       recipient,
@@ -196,6 +196,14 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
   );
   assert.equal(paymentInput?.type, "x402_payment");
   assert.equal(paymentInput?.domain, "market.example.com");
+  assert.equal(payment.haltReason, "AWAITING_APPROVAL");
+
+  // Simulate the immutable human approval plus the WDK execution performed
+  // by decideApproval before the persisted agent checkpoint is resumed.
+  events.push("approval_granted", "payment_started", "payment_confirmed");
+  const pendingRequirement = context.pendingX402.get(paidUrl);
+  assert.ok(pendingRequirement);
+  pendingRequirement.paymentTxHash = txHash;
 
   const retried = await dispatchToolCall(
     toolUse("http-2", "make_http_request", { url: paidUrl }),
@@ -214,7 +222,9 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
     "task_started",
     "http_402_received",
     "policy_evaluation_started",
-    "policy_approved",
+    "policy_requires_approval",
+    "approval_requested",
+    "approval_granted",
     "payment_started",
     "payment_confirmed",
     "x402_retry_succeeded",

@@ -128,7 +128,7 @@ export async function updateLlmSettings(
 export async function getRecentEvents(agentId: string, limit = 20): Promise<AgentEvent[]> {
   const { data, error } = await getSupabaseClient()
     .from("events")
-    .select("id, agent_id, event_type, details, timestamp")
+    .select("id, agent_id, task_id, event_type, details, timestamp")
     .eq("agent_id", agentId)
     .order("timestamp", { ascending: false })
     .limit(limit);

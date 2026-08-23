@@ -324,11 +324,13 @@ GET  /api/guardrails?agentId=<uuid>             # current guardrails + today's s
 PATCH /api/guardrails?agentId=<uuid>            # partial guardrail update
 
 GET  /api/approvals?agentId=&status=            # list approvals (default status=PENDING)
-POST /api/approvals/[id]/approve                # approve; executes the WDK transfer
-POST /api/approvals/[id]/reject                 # reject; no on-chain call is made
+POST /api/approvals/[id]                        # approve/reject and resume the paused task
+POST /api/approvals/[id]/approve                # backward-compatible approval alias
+POST /api/approvals/[id]/reject                 # backward-compatible rejection alias
 
 POST /api/agent/task                            # create + synchronously run a task to completion/pause/failure
 GET  /api/agent/status?agentId=<uuid>           # agent state, latest task, pending approvals, recent activity
+GET  /api/events?agentId=<uuid>&after=<ISO>     # recent events or incremental polling updates
 
 POST /api/x402-request                          # discovers and stores an upstream 402
 POST /api/x402-retry                            # verifies payment and replays once
@@ -372,9 +374,10 @@ via `lib/agent-tools-handlers.ts` to the real wallet/policy/x402 modules.
 - `send_payment` calls `sendUsdtPayment` — on `AWAITING_APPROVAL` it does not
   fail the task; it stops the loop cleanly (the agent's status was already
   flipped by `lib/wallet.ts`) and returns `{outcome:"AWAITING_APPROVAL", ...}`.
-  A later call to `/api/agent/task` after the approval is decided starts a
-  fresh loop for a new task — there is no automatic mid-conversation resume
-  in this MVP (out of scope; see M6).
+  The loop persists its messages and pending x402 requirements in the task's
+  JSON checkpoint. `POST /api/approvals/[id]` records the immutable human
+  decision, executes an approved transfer, restores that checkpoint, and
+  resumes the same task without submitting the payment a second time.
 - `make_http_request` **transparently retries** a paid x402 request: it
   tracks pending unpaid requirements per URL in-memory for the task's
   lifetime. A matching `send_payment` is tagged as `x402_payment`, carries
@@ -423,19 +426,22 @@ server-only secret in client JS. Instead:
 - All reads are **React Server Components** that import `lib/wallet.ts`,
   `lib/guardrails.ts`, `lib/approvals.ts`, and `lib/dashboard-data.ts`
   directly, in-process, with zero HTTP round-trip and zero exposed secrets.
-- All writes (starting a task, approving/rejecting a payment, updating
-  guardrails, creating the first agent) are **Server Actions**
-  (`lib/dashboard-actions.ts`, `"use server"`), called directly from forms.
+- Browser-started tasks use the session-cookie-gated
+  `POST /api/agent/task/stream` route, which validates wallet ownership and
+  streams NDJSON deltas to the chat without exposing `INTERNAL_API_KEY`.
+- Approving/rejecting a payment, updating guardrails, creating an agent, and
+  saving encrypted per-agent LLM settings use authenticated **Server Actions**
+  (`lib/dashboard-actions.ts`, `"use server"`).
 - "Real-time" updates (#30) are a `router.refresh()` poll every 4s
   (`components/dashboard/auto-refresh.tsx`), re-running the Server
   Components for the current route without a full reload. Chosen over
   Supabase Realtime/SSE for simplicity — the tables have zero anon-role RLS
   policies by design (service-role only), and standing up a second
   real-time channel wasn't worth it for a few seconds of latency nobody
-  notices in a demo.
-- Starting a task from the dashboard blocks the form submission for the
-  full agent loop duration (same known limitation as `POST /api/agent/task`
-  — no background-job infra exists in this MVP).
+  notices in a demo. Agent text itself arrives immediately through the
+  streaming task response.
+- Task execution is still request-bound; there is no durable background-job
+  queue in this MVP, even though the chat renders progress incrementally.
 
 The existing internal-key-gated API routes are untouched and still serve
 their original purpose: the agent runtime's own tool calls, x402 demo
@@ -447,10 +453,11 @@ endpoints, and any external tooling.
   seed phrases, private keys, Supabase secrets, or internal API keys.
 - WDK key material stays in server memory and is explicitly disposed through
   the wrapper; it is never persisted in Supabase.
-- Financial, x402, guardrails, approvals, and agent routes all fail closed,
-  compare the internal key in constant time, reject cross-origin writes,
-  limit JSON body size, reject unknown fields, and return no-store responses
-  for sensitive data.
+- Server-to-server financial, x402, guardrail, approval, and agent routes fail
+  closed with a constant-time internal-key check. Browser-facing auth/task
+  routes use signed wallet sessions plus ownership and same-origin checks.
+  Sensitive routes limit JSON body size, reject unknown fields, and return
+  no-store responses.
 - Transfers validate identifiers and monetary strings, then re-read recipient
   restrictions, policy limits (including domain allow/block lists), daily
   spending, and balance immediately before WDK is invoked. A missing or
