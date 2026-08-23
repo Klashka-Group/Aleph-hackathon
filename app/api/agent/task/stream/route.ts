@@ -2,7 +2,14 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { runAgentTask } from "@/lib/agent";
 import { getSessionAddress } from "@/lib/auth";
-import { getSessionMessages, saveSessionMessages } from "@/lib/autonomous-sessions";
+import {
+  clearSessionTask,
+  getSessionMessages,
+  registerSessionTask,
+  saveSessionMessages,
+  stopSession,
+} from "@/lib/autonomous-sessions";
+import { getAgentByOwner } from "@/lib/dashboard-data";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { enforceRateLimit, noStoreJson, readJsonObject, requireSameOrigin } from "@/lib/security";
 
@@ -40,6 +47,11 @@ export async function POST(request: NextRequest) {
     return noStoreJson({ error: error instanceof Error ? error.message : "Invalid request body." }, { status: 400 });
   }
 
+  const ownAgent = await getAgentByOwner(sessionAddress);
+  if (!ownAgent || ownAgent.id !== body.agentId) {
+    return noStoreJson({ error: "Forbidden." }, { status: 403 });
+  }
+
   const supabase = getSupabaseClient();
   const { data: task, error } = await supabase
     .from("tasks")
@@ -53,18 +65,29 @@ export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      const abortController = new AbortController();
+      const abortFromRequest = () => {
+        abortController.abort();
+        if (body.sessionId) stopSession(body.sessionId);
+      };
+      request.signal.addEventListener("abort", abortFromRequest, { once: true });
       const send = (event: Record<string, unknown>) => {
+        if (abortController.signal.aborted) return;
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       send({ type: "task_created", taskId: task.id });
       try {
+        if (body.sessionId && !registerSessionTask(body.sessionId, task.id, abortController)) {
+          abortController.abort();
+        }
         const priorMessages = body.sessionId ? (getSessionMessages(body.sessionId) ?? undefined) : undefined;
         const outcome = await runAgentTask(
           task.id,
           request.nextUrl.origin,
           (delta) => send(delta),
           priorMessages,
-          body.sessionId ? (messages) => saveSessionMessages(body.sessionId!, messages) : undefined
+          body.sessionId ? (messages) => saveSessionMessages(body.sessionId!, messages) : undefined,
+          abortController.signal
         );
         send({ type: "done", ...outcome });
       } catch (loopError) {
@@ -74,8 +97,17 @@ export async function POST(request: NextRequest) {
           reason: loopError instanceof Error ? loopError.message : String(loopError),
         });
       } finally {
-        controller.close();
+        request.signal.removeEventListener("abort", abortFromRequest);
+        if (body.sessionId) clearSessionTask(body.sessionId, task.id);
+        try {
+          controller.close();
+        } catch {
+          // The browser may already have canceled the stream after sending stop.
+        }
       }
+    },
+    cancel() {
+      if (body.sessionId) stopSession(body.sessionId);
     },
   });
 

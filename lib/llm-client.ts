@@ -121,7 +121,8 @@ export type StreamDelta = { type: "text"; text: string } | { type: "tool_call_st
 export async function createAgentCompletionStream(
   params: AgentCompletionParams,
   onDelta: (delta: StreamDelta) => void,
-  override?: LlmOverride
+  override?: LlmOverride,
+  signal?: AbortSignal
 ): Promise<Anthropic.Message> {
   const provider = override?.provider ?? getLlmProvider();
   const model = getAgentModel(provider);
@@ -134,7 +135,7 @@ export async function createAgentCompletionStream(
       system: params.system,
       messages: params.messages,
       tools: params.tools,
-    });
+    }, { signal });
     stream.on("text", (textDelta) => onDelta({ type: "text", text: textDelta }));
     stream.on("contentBlock", (block) => {
       if (block.type === "tool_use") onDelta({ type: "tool_call_start", name: block.name });
@@ -152,7 +153,7 @@ export async function createAgentCompletionStream(
     messages: toOpenAiMessages(params.system, params.messages),
     tools: toOpenAiTools(params.tools),
     stream: true,
-  });
+  }, { signal });
 
   let textContent = "";
   let finishReason: OpenAI.Chat.ChatCompletionChunk.Choice["finish_reason"] = null;

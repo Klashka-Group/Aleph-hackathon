@@ -16,20 +16,67 @@ const SESSION_TTL_MS = 30 * 60 * 1000;
 interface StoredSession {
   messages: Anthropic.MessageParam[];
   updatedAt: number;
+  stoppedAt?: number;
+  current?: {
+    taskId: string;
+    controller: AbortController;
+  };
 }
 
 const sessions = new Map<string, StoredSession>();
 
-export function getSessionMessages(sessionId: string): Anthropic.MessageParam[] | null {
+function getActiveSession(sessionId: string): StoredSession | null {
   const session = sessions.get(sessionId);
   if (!session) return null;
   if (Date.now() - session.updatedAt > SESSION_TTL_MS) {
     sessions.delete(sessionId);
     return null;
   }
+  return session;
+}
+
+export function getSessionMessages(sessionId: string): Anthropic.MessageParam[] | null {
+  const session = getActiveSession(sessionId);
+  if (!session || session.stoppedAt) return null;
   return session.messages;
 }
 
 export function saveSessionMessages(sessionId: string, messages: Anthropic.MessageParam[]): void {
-  sessions.set(sessionId, { messages, updatedAt: Date.now() });
+  const session = getActiveSession(sessionId);
+  if (session?.stoppedAt) return;
+  sessions.set(sessionId, { ...session, messages, updatedAt: Date.now() });
+}
+
+export function registerSessionTask(sessionId: string, taskId: string, controller: AbortController): boolean {
+  const session = getActiveSession(sessionId);
+  if (session?.stoppedAt) return false;
+  sessions.set(sessionId, {
+    messages: session?.messages ?? [],
+    updatedAt: Date.now(),
+    current: { taskId, controller },
+  });
+  return true;
+}
+
+export function clearSessionTask(sessionId: string, taskId: string): void {
+  const session = getActiveSession(sessionId);
+  if (!session?.current || session.current.taskId !== taskId) return;
+  sessions.set(sessionId, { ...session, current: undefined, updatedAt: Date.now() });
+}
+
+export function getCurrentSessionTaskId(sessionId: string): string | null {
+  return getActiveSession(sessionId)?.current?.taskId ?? null;
+}
+
+export function stopSession(sessionId: string): { taskId: string | null } {
+  const session = getActiveSession(sessionId);
+  const taskId = session?.current?.taskId ?? null;
+  session?.current?.controller.abort();
+  sessions.set(sessionId, {
+    messages: session?.messages ?? [],
+    updatedAt: Date.now(),
+    stoppedAt: Date.now(),
+    current: session?.current,
+  });
+  return { taskId };
 }

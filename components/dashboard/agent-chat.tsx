@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bot, Send, User } from "lucide-react";
+import { Bot, Send, Square, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { KaiSpriteAnimation } from "@/components/kai-sprite-animation";
 import { cn } from "@/lib/utils";
 import type { AgentStatus, Task } from "@/lib/types";
 
@@ -176,7 +177,7 @@ function AutonomousRoundRow({ round }: { round: AutonomousRound }) {
   );
 }
 
-function AutonomousOverlay({ log }: { log: AutonomousRound[] }) {
+function AutonomousOverlay({ log, onStop }: { log: AutonomousRound[]; onStop: () => void }) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -185,10 +186,17 @@ function AutonomousOverlay({ log }: { log: AutonomousRound[] }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
-      <div className="flex shrink-0 items-center gap-2 text-sm font-medium text-primary">
-        <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-        Ejecutando tareas de forma autónoma…
+      <div className="flex shrink-0 items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-sm font-medium text-primary">
+          <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+          Ejecutando tareas de forma autónoma…
+        </div>
+        <Button type="button" size="sm" variant="destructive" onClick={onStop} className="shrink-0 gap-1.5">
+          <Square className="size-3.5" />
+          Detener
+        </Button>
       </div>
+      <KaiSpriteAnimation />
       <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         {log.length === 0 && <p className="text-sm text-muted-foreground">Iniciando…</p>}
         {log.map((round) => (
@@ -369,7 +377,9 @@ export function AgentChat({
             const reason = typeof event.reason === "string" ? event.reason : undefined;
             setAutonomousLog((prev) =>
               prev.map((r) =>
-                r.id === roundId ? { ...r, done: true, error: outcome === "FAILED" ? reason : undefined } : r
+                r.id === roundId
+                  ? { ...r, done: true, error: outcome === "FAILED" || outcome === "STOPPED" ? reason : undefined }
+                  : r
               )
             );
           }
@@ -385,6 +395,9 @@ export function AgentChat({
         toast.error("Modo autónomo detenido: la última ronda falló.");
         return "STOP";
       }
+      if (outcome === "STOPPED") {
+        return "STOP";
+      }
       return "CONTINUE";
     } catch (err) {
       if (controller.signal.aborted) return "STOP";
@@ -392,6 +405,8 @@ export function AgentChat({
       setAutonomousLog((prev) => prev.map((r) => (r.id === roundId ? { ...r, done: true, error: message } : r)));
       toast.error("Modo autónomo detenido por un error.");
       return "STOP";
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
     }
   }
 
@@ -408,6 +423,29 @@ export function AgentChat({
     }
   }
 
+  async function stopAutonomousMode() {
+    const sessionId = autonomousSessionIdRef.current;
+    setAutonomous(false);
+    autonomousRef.current = false;
+
+    if (sessionId) {
+      try {
+        await fetch("/api/agent/task/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId }),
+        });
+      } catch {
+        toast.error("No se pudo confirmar la detención en el servidor.");
+      }
+    }
+
+    abortRef.current?.abort();
+    abortRef.current = null;
+    autonomousSessionIdRef.current = null;
+    router.refresh();
+  }
+
   function handleToggleAutonomous(checked: boolean) {
     setAutonomous(checked);
     autonomousRef.current = checked;
@@ -417,8 +455,7 @@ export function AgentChat({
       autonomousSessionIdRef.current = crypto.randomUUID();
       void runAutonomousLoop();
     } else {
-      abortRef.current?.abort();
-      autonomousSessionIdRef.current = null;
+      void stopAutonomousMode();
     }
   }
 
@@ -436,7 +473,7 @@ export function AgentChat({
       </div>
 
       {autonomous ? (
-        <AutonomousOverlay log={autonomousLog} />
+        <AutonomousOverlay log={autonomousLog} onStop={() => void stopAutonomousMode()} />
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
