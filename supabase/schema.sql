@@ -20,7 +20,8 @@ create table if not exists agents (
   default_take_profit_pct numeric,
   trading_notes text,
   preferred_trading_symbols text[] not null default '{}'
-    check (preferred_trading_symbols <@ array['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT']::text[]),
+    constraint agents_preferred_trading_symbols_check
+      check (preferred_trading_symbols <@ array['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT']::text[]),
   created_at timestamptz not null default now()
 );
 
@@ -32,9 +33,11 @@ create table if not exists tasks (
   agent_id uuid not null references agents(id) on delete cascade,
   title text not null,
   status text not null default 'PENDING'
-    check (status in ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'STOPPED')),
+    constraint tasks_status_check
+      check (status in ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'STOPPED')),
   origin text not null default 'API'
-    check (origin in ('MANUAL_CHAT', 'AUTONOMOUS', 'API')),
+    constraint tasks_origin_check
+      check (origin in ('MANUAL_CHAT', 'AUTONOMOUS', 'API')),
   created_at timestamptz not null default now(),
   completed_at timestamptz,
   result text

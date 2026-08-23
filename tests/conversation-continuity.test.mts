@@ -10,6 +10,10 @@ const migrationUrl = new URL(
 const schemaUrl = new URL("../supabase/schema.sql", import.meta.url);
 const allowedSymbols = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"];
 
+function executableSql(sql: string): string {
+  return sql.replace(/--[^\r\n]*/g, "");
+}
+
 const task: Task = {
   id: "task-1",
   agent_id: "agent-1",
@@ -43,11 +47,35 @@ test("conversation schema persists origin, STOPPED, symbols, and trade reservati
     readFile(migrationUrl, "utf8"),
     readFile(schemaUrl, "utf8"),
   ]);
+  const migrationSql = executableSql(migration);
+  const schemaSql = executableSql(schema);
 
-  for (const value of ["MANUAL_CHAT", "AUTONOMOUS", "API", "STOPPED", "preferred_trading_symbols", ...allowedSymbols]) {
-    assert.match(migration, new RegExp(value));
-    assert.match(schema, new RegExp(value));
+  const migrationClauses = [
+    /alter\s+table\s+tasks\s+add\s+column\s+if\s+not\s+exists\s+origin\s+text\s+not\s+null\s+default\s+'API'/i,
+    /alter\s+table\s+tasks\s+add\s+constraint\s+tasks_origin_check\s+check\s*\(\s*origin\s+in\s*\(\s*'MANUAL_CHAT'\s*,\s*'AUTONOMOUS'\s*,\s*'API'\s*\)\s*\)/i,
+    /alter\s+table\s+tasks\s+add\s+constraint\s+tasks_status_check\s+check\s*\(\s*status\s+in\s*\(\s*'PENDING'\s*,\s*'RUNNING'\s*,\s*'COMPLETED'\s*,\s*'FAILED'\s*,\s*'STOPPED'\s*\)\s*\)/i,
+    /alter\s+table\s+agents\s+add\s+column\s+if\s+not\s+exists\s+preferred_trading_symbols\s+text\[\]\s+not\s+null\s+default\s+'\{\}'/i,
+    /alter\s+table\s+agents\s+add\s+constraint\s+agents_preferred_trading_symbols_check\s+check\s*\(\s*preferred_trading_symbols\s*<@\s*array\s*\[\s*'BTCUSDT'\s*,\s*'ETHUSDT'\s*,\s*'BNBUSDT'\s*,\s*'SOLUSDT'\s*\]::text\[\]\s*\)/i,
+  ];
+  const schemaClauses = [
+    /origin\s+text\s+not\s+null\s+default\s+'API'\s+constraint\s+tasks_origin_check\s+check\s*\(\s*origin\s+in\s*\(\s*'MANUAL_CHAT'\s*,\s*'AUTONOMOUS'\s*,\s*'API'\s*\)\s*\)/i,
+    /status\s+text\s+not\s+null\s+default\s+'PENDING'\s+constraint\s+tasks_status_check\s+check\s*\(\s*status\s+in\s*\(\s*'PENDING'\s*,\s*'RUNNING'\s*,\s*'COMPLETED'\s*,\s*'FAILED'\s*,\s*'STOPPED'\s*\)\s*\)/i,
+    /preferred_trading_symbols\s+text\[\]\s+not\s+null\s+default\s+'\{\}'\s+constraint\s+agents_preferred_trading_symbols_check\s+check\s*\(\s*preferred_trading_symbols\s*<@\s*array\s*\[\s*'BTCUSDT'\s*,\s*'ETHUSDT'\s*,\s*'BNBUSDT'\s*,\s*'SOLUSDT'\s*\]::text\[\]\s*\)/i,
+  ];
+  const indexClauses = [
+    /create\s+index\s+if\s+not\s+exists\s+idx_tasks_manual_history\s+on\s+tasks\s*\(\s*agent_id\s*,\s*created_at\s+desc\s*\)\s+where\s+origin\s*=\s*'MANUAL_CHAT'/i,
+    /create\s+unique\s+index\s+if\s+not\s+exists\s+idx_events_one_agent_trade_per_task\s+on\s+events\s*\(\s*task_id\s*\)\s+where\s+event_type\s*=\s*'trade_requested'\s+and\s+details\s*->>\s*'requestSource'\s*=\s*'AGENT_TASK'/i,
+    /create\s+unique\s+index\s+if\s+not\s+exists\s+position_watches_source_order_unique\s+on\s+position_watches\s*\(\s*agent_id\s*,\s*source_order_id\s*\)/i,
+  ];
+
+  for (const clause of migrationClauses) {
+    assert.match(migrationSql, clause);
   }
-  assert.match(migration, /unique index[^;]+trade_requested/is);
-  assert.match(schema, /unique index[^;]+trade_requested/is);
+  for (const clause of schemaClauses) {
+    assert.match(schemaSql, clause);
+  }
+  for (const clause of indexClauses) {
+    assert.match(migrationSql, clause);
+    assert.match(schemaSql, clause);
+  }
 });
