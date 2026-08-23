@@ -6,7 +6,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { EventRow } from "@/components/dashboard/event-row";
 import type { AgentEvent } from "@/lib/types";
 
-const CATEGORY_FILTERS: Record<string, string[]> = {
+export const CATEGORY_FILTERS: Record<string, string[]> = {
   All: [],
   Tasks: ["task_started", "task_completed", "task_failed", "tool_call_executed", "agent_status_changed"],
   "x402 / API": [

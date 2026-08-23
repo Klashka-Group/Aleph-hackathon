@@ -1,14 +1,18 @@
 import type { ReactNode } from "react";
+import { redirect } from "next/navigation";
 import { DashboardSidebar } from "@/components/dashboard/sidebar";
-import { AgentStatusBadge } from "@/components/dashboard/agent-status-badge";
 import { AutoRefresh } from "@/components/dashboard/auto-refresh";
-import { getPrimaryAgent } from "@/lib/dashboard-data";
+import { getAgentByOwner } from "@/lib/dashboard-data";
+import { getSessionAddress } from "@/lib/auth";
 import { CreateAgentForm } from "@/components/dashboard/create-agent-form";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
-  const agent = await getPrimaryAgent();
+  const walletAddress = await getSessionAddress();
+  if (!walletAddress) redirect("/login");
+
+  const agent = await getAgentByOwner(walletAddress);
 
   if (!agent) {
     return (
@@ -19,18 +23,11 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   }
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex h-screen overflow-hidden">
       <AutoRefresh />
-      <DashboardSidebar />
-      <div className="flex flex-1 flex-col">
-        <header className="flex items-center justify-between border-b bg-background px-6 py-3">
-          <div>
-            <p className="text-sm text-muted-foreground">Agent</p>
-            <p className="font-medium">{agent.name}</p>
-          </div>
-          <AgentStatusBadge status={agent.status} />
-        </header>
-        <main className="flex-1 overflow-auto bg-muted/20 p-6">{children}</main>
+      <DashboardSidebar agentStatus={agent.status} walletAddress={walletAddress} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted/20 p-6">{children}</main>
       </div>
     </div>
   );

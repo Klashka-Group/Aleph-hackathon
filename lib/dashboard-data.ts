@@ -1,5 +1,13 @@
 import { getSupabaseClient } from "@/lib/supabase-client";
 import type { Agent, AgentEvent, Task } from "@/lib/types";
+import type { LlmProvider } from "@/lib/llm-client";
+import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
+
+export interface LlmSettings {
+  provider: LlmProvider | null;
+  /** Never the real key — last 4 chars only, or null if none is configured. */
+  maskedKey: string | null;
+}
 
 /**
  * Server-side data-reading helpers for the dashboard (M5).
@@ -16,13 +24,19 @@ import type { Agent, AgentEvent, Task } from "@/lib/types";
  * (lib/dashboard-actions.ts) for the same reason.
  */
 
-/** Returns the first agent (by creation order) — this MVP assumes a single demo agent, matching supabase/seed.sql. */
-export async function getPrimaryAgent(): Promise<Agent | null> {
+/**
+ * Returns the agent owned by this wallet address, or null if this wallet
+ * hasn't created one yet. Every human dashboard session is scoped to
+ * exactly one agent this way — tasks/events/transactions/policies are
+ * already scoped by agent_id via foreign keys, so this is the one place
+ * per-wallet isolation actually happens (see
+ * supabase/migrations/20260822230000_agent_owner_isolation.sql).
+ */
+export async function getAgentByOwner(ownerAddress: string): Promise<Agent | null> {
   const { data, error } = await getSupabaseClient()
     .from("agents")
     .select("id, name, status, wallet_address, daily_budget, approval_threshold, created_at")
-    .order("created_at", { ascending: true })
-    .limit(1)
+    .eq("owner_address", ownerAddress.toLowerCase())
     .maybeSingle();
   if (error) throw new Error(`Could not load agent: ${error.message}`);
   return (data as Agent | null) ?? null;
@@ -42,6 +56,7 @@ export async function createAgent(input: {
   name: string;
   dailyBudget: string;
   approvalThreshold: string;
+  ownerAddress: string;
 }): Promise<Agent> {
   const { data, error } = await getSupabaseClient()
     .from("agents")
@@ -50,6 +65,7 @@ export async function createAgent(input: {
       status: "IDLE",
       daily_budget: input.dailyBudget,
       approval_threshold: input.approvalThreshold,
+      owner_address: input.ownerAddress.toLowerCase(),
     })
     .select("id, name, status, wallet_address, daily_budget, approval_threshold, created_at")
     .single();
@@ -76,6 +92,37 @@ export async function getTask(taskId: string): Promise<Task | null> {
     .maybeSingle();
   if (error) throw new Error(`Could not load task: ${error.message}`);
   return (data as Task | null) ?? null;
+}
+
+/** Reads Settings' stored LLM config for display — decrypts only to compute a masked hint, never returns the real key. */
+export async function getLlmSettings(agentId: string): Promise<LlmSettings> {
+  const { data, error } = await getSupabaseClient()
+    .from("agents")
+    .select("llm_provider, llm_api_key_encrypted")
+    .eq("id", agentId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not load LLM settings: ${error.message}`);
+  if (!data?.llm_api_key_encrypted) return { provider: data?.llm_provider ?? null, maskedKey: null };
+  try {
+    return { provider: data.llm_provider, maskedKey: maskSecret(decryptSecret(data.llm_api_key_encrypted)) };
+  } catch {
+    return { provider: data.llm_provider, maskedKey: "••••????" };
+  }
+}
+
+/** Encrypts and stores this agent's own LLM provider + API key. Pass apiKey: null to clear it (falls back to the server's .env key). */
+export async function updateLlmSettings(
+  agentId: string,
+  input: { provider: LlmProvider; apiKey: string | null }
+): Promise<void> {
+  const { error } = await getSupabaseClient()
+    .from("agents")
+    .update({
+      llm_provider: input.provider,
+      llm_api_key_encrypted: input.apiKey ? encryptSecret(input.apiKey) : null,
+    })
+    .eq("id", agentId);
+  if (error) throw new Error(`Could not save LLM settings: ${error.message}`);
 }
 
 export async function getRecentEvents(agentId: string, limit = 20): Promise<AgentEvent[]> {

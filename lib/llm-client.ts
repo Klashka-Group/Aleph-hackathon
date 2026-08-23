@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import { getClaudeClient } from "@/lib/claude-client";
+import { getClaudeClient, getClaudeClientWithKey } from "@/lib/claude-client";
 
 /**
  * Provider-agnostic wrapper around the agent's "brain". lib/agent.ts and
@@ -18,6 +18,12 @@ import { getClaudeClient } from "@/lib/claude-client";
  */
 
 export type LlmProvider = "anthropic" | "groq" | "openai";
+
+/** Per-agent LLM config from Settings — overrides the process-wide env vars for one agent's calls. */
+export interface LlmOverride {
+  provider: LlmProvider;
+  apiKey: string;
+}
 
 const DEFAULT_MODEL_BY_PROVIDER: Record<LlmProvider, string> = {
   anthropic: "claude-sonnet-5",
@@ -59,6 +65,11 @@ function getOpenAiCompatibleClient(provider: "groq" | "openai"): OpenAI {
   return client;
 }
 
+/** Uncached — a per-agent override key shouldn't reuse the shared singleton or clobber it for other agents. */
+function buildOpenAiCompatibleClientWithKey(provider: "groq" | "openai", apiKey: string): OpenAI {
+  return provider === "groq" ? new OpenAI({ apiKey, baseURL: "https://api.groq.com/openai/v1" }) : new OpenAI({ apiKey });
+}
+
 export interface AgentCompletionParams {
   system: string;
   messages: Anthropic.MessageParam[];
@@ -95,6 +106,115 @@ export async function createAgentCompletion(params: AgentCompletionParams): Prom
     tools: toOpenAiTools(params.tools),
   });
   return fromOpenAiCompletion(completion, model);
+}
+
+export type StreamDelta = { type: "text"; text: string } | { type: "tool_call_start"; name: string };
+
+/**
+ * Same contract as createAgentCompletion (returns one Anthropic.Message once
+ * the turn is complete) but calls onDelta as text tokens / tool-call names
+ * arrive, so a caller can forward them to a live UI. Used by the dashboard's
+ * streaming chat (app/api/agent/task/stream); the non-streaming
+ * createAgentCompletion above is unchanged and still used by the
+ * server-to-server /api/agent/task route.
+ */
+export async function createAgentCompletionStream(
+  params: AgentCompletionParams,
+  onDelta: (delta: StreamDelta) => void,
+  override?: LlmOverride
+): Promise<Anthropic.Message> {
+  const provider = override?.provider ?? getLlmProvider();
+  const model = getAgentModel(provider);
+
+  if (provider === "anthropic") {
+    const client = override ? getClaudeClientWithKey(override.apiKey) : getClaudeClient();
+    const stream = client.messages.stream({
+      model,
+      max_tokens: 4096,
+      system: params.system,
+      messages: params.messages,
+      tools: params.tools,
+    });
+    stream.on("text", (textDelta) => onDelta({ type: "text", text: textDelta }));
+    stream.on("contentBlock", (block) => {
+      if (block.type === "tool_use") onDelta({ type: "tool_call_start", name: block.name });
+    });
+    return stream.finalMessage();
+  }
+
+  const client =
+    override && override.provider !== "anthropic"
+      ? buildOpenAiCompatibleClientWithKey(override.provider, override.apiKey)
+      : getOpenAiCompatibleClient(provider);
+  const stream = await client.chat.completions.create({
+    model,
+    max_tokens: 4096,
+    messages: toOpenAiMessages(params.system, params.messages),
+    tools: toOpenAiTools(params.tools),
+    stream: true,
+  });
+
+  let textContent = "";
+  let finishReason: OpenAI.Chat.ChatCompletionChunk.Choice["finish_reason"] = null;
+  const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+  const announcedIndices = new Set<number>();
+
+  for await (const chunk of stream) {
+    const choice = chunk.choices[0];
+    if (!choice) continue;
+
+    if (choice.delta?.content) {
+      textContent += choice.delta.content;
+      onDelta({ type: "text", text: choice.delta.content });
+    }
+
+    for (const toolCallDelta of choice.delta?.tool_calls ?? []) {
+      const index = toolCallDelta.index;
+      const existing = toolCallsByIndex.get(index) ?? { id: "", name: "", arguments: "" };
+      if (toolCallDelta.id) existing.id = toolCallDelta.id;
+      if (toolCallDelta.function?.name) existing.name += toolCallDelta.function.name;
+      if (toolCallDelta.function?.arguments) existing.arguments += toolCallDelta.function.arguments;
+      toolCallsByIndex.set(index, existing);
+      if (existing.name && !announcedIndices.has(index)) {
+        announcedIndices.add(index);
+        onDelta({ type: "tool_call_start", name: existing.name });
+      }
+    }
+
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+  }
+
+  const content: Anthropic.ContentBlock[] = [];
+  if (textContent) {
+    content.push({ type: "text", text: textContent, citations: [] } as unknown as Anthropic.TextBlock);
+  }
+  for (const toolCall of toolCallsByIndex.values()) {
+    let input: unknown = {};
+    try {
+      input = JSON.parse(toolCall.arguments || "{}");
+    } catch {
+      input = {};
+    }
+    content.push({
+      type: "tool_use",
+      id: toolCall.id,
+      name: toolCall.name,
+      input,
+    } as unknown as Anthropic.ToolUseBlock);
+  }
+
+  return {
+    id: `stream-${Date.now()}`,
+    type: "message",
+    role: "assistant",
+    model,
+    content,
+    stop_reason: mapFinishReason(finishReason),
+    stop_sequence: null,
+    stop_details: null,
+    container: null,
+    usage: { input_tokens: 0, output_tokens: 0 },
+  } as unknown as Anthropic.Message;
 }
 
 export function toOpenAiTools(tools: Anthropic.Tool[]): OpenAI.Chat.ChatCompletionTool[] {
@@ -174,7 +294,7 @@ export function toOpenAiMessages(
 }
 
 export function mapFinishReason(
-  reason: OpenAI.Chat.ChatCompletion.Choice["finish_reason"]
+  reason: OpenAI.Chat.ChatCompletion.Choice["finish_reason"] | null
 ): Anthropic.Message["stop_reason"] {
   switch (reason) {
     case "tool_calls":

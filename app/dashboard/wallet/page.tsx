@@ -1,7 +1,8 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getPrimaryAgent } from "@/lib/dashboard-data";
+import { getAgentByOwner } from "@/lib/dashboard-data";
+import { getSessionAddress } from "@/lib/auth";
 import { getTransactionHistory, getUsdtBalance, getWalletConnection } from "@/lib/wallet";
 import { CopyableAddress } from "@/components/dashboard/copyable-address";
 
@@ -14,7 +15,9 @@ const TX_STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" 
 };
 
 export default async function WalletPage() {
-  const agent = await getPrimaryAgent();
+  const walletAddress = await getSessionAddress();
+  if (!walletAddress) return null;
+  const agent = await getAgentByOwner(walletAddress);
   if (!agent) return null;
 
   const [connection, balance, transactions] = await Promise.all([

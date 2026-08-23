@@ -1,10 +1,11 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase-client";
-import { createAgentCompletion } from "@/lib/llm-client";
+import { createAgentCompletionStream, type LlmOverride, type LlmProvider, type StreamDelta } from "@/lib/llm-client";
 import { AGENT_TOOLS } from "@/lib/agent-tools";
 import { buildSystemPrompt } from "@/lib/system-prompt";
 import { createExecutionContext, dispatchToolCall } from "@/lib/agent-tools-handlers";
+import { decryptSecret } from "@/lib/crypto";
 
 const MAX_ITERATIONS = 50;
 const MAX_LLM_RETRIES = 3;
@@ -26,6 +27,20 @@ interface AgentRow {
   id: string;
   daily_budget: string | number;
   approval_threshold: string | number;
+  llm_provider: LlmProvider | null;
+  llm_api_key_encrypted: string | null;
+}
+
+/** Decrypts this agent's Settings-configured LLM key, if any — falls back to the shared .env key when unset. */
+function resolveLlmOverride(agent: AgentRow): LlmOverride | undefined {
+  if (!agent.llm_provider || !agent.llm_api_key_encrypted) return undefined;
+  try {
+    return { provider: agent.llm_provider, apiKey: decryptSecret(agent.llm_api_key_encrypted) };
+  } catch {
+    // A misconfigured/rotated ENCRYPTION_KEY shouldn't hard-fail the task —
+    // just fall back to the server's own default provider/key.
+    return undefined;
+  }
 }
 
 async function logEvent(
@@ -74,7 +89,13 @@ async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETR
  * LLM API error — reliably marks the task FAILED / agent ERROR instead of
  * leaving a task stuck RUNNING forever with no audit trail.
  */
-export async function runAgentTask(taskId: string, allowedOrigin?: string): Promise<AgentLoopOutcome> {
+export async function runAgentTask(
+  taskId: string,
+  allowedOrigin?: string,
+  onDelta?: (delta: StreamDelta) => void,
+  priorMessages?: Anthropic.MessageParam[],
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void
+): Promise<AgentLoopOutcome> {
   const supabase = getSupabaseClient();
   const { data: task, error: taskError } = await supabase
     .from("tasks")
@@ -88,7 +109,7 @@ export async function runAgentTask(taskId: string, allowedOrigin?: string): Prom
 
   const { data: agent, error: agentError } = await supabase
     .from("agents")
-    .select("id, daily_budget, approval_threshold")
+    .select("id, daily_budget, approval_threshold, llm_provider, llm_api_key_encrypted")
     .eq("id", task.agent_id)
     .maybeSingle();
   if (agentError || !agent) return { outcome: "FAILED", reason: "Agent was not found." };
@@ -99,7 +120,16 @@ export async function runAgentTask(taskId: string, allowedOrigin?: string): Prom
   }
 
   try {
-    return await runLoop(supabase, task as TaskRow, agent as AgentRow, taskId, allowedOrigin);
+    return await runLoop(
+      supabase,
+      task as TaskRow,
+      agent as AgentRow,
+      taskId,
+      allowedOrigin,
+      onDelta,
+      priorMessages,
+      onMessagesFinal
+    );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     await supabase.from("tasks").update({ status: "FAILED", result: reason }).eq("id", taskId);
@@ -114,23 +144,37 @@ async function runLoop(
   task: TaskRow,
   agent: AgentRow,
   taskId: string,
-  allowedOrigin?: string
+  allowedOrigin?: string,
+  onDelta?: (delta: StreamDelta) => void,
+  priorMessages?: Anthropic.MessageParam[],
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void
 ): Promise<AgentLoopOutcome> {
   const system = buildSystemPrompt({
     dailyBudget: String(agent.daily_budget),
     approvalThreshold: String(agent.approval_threshold),
   });
 
-  const messages: Anthropic.MessageParam[] = [{ role: "user", content: task.title }];
+  // Autonomous-mode continuity: when prior turns are supplied, this round's
+  // title is appended as the next user turn onto that growing conversation
+  // instead of starting a fresh one — the model can see everything it
+  // already decided/did in earlier rounds. See lib/autonomous-sessions.ts.
+  const messages: Anthropic.MessageParam[] = priorMessages
+    ? [...priorMessages, { role: "user", content: task.title }]
+    : [{ role: "user", content: task.title }];
   const context = createExecutionContext(task.agent_id, taskId, allowedOrigin);
+  const llmOverride = resolveLlmOverride(agent);
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration += 1) {
     const response = await withRetry(() =>
-      createAgentCompletion({
-        system,
-        messages,
-        tools: AGENT_TOOLS,
-      })
+      createAgentCompletionStream(
+        {
+          system,
+          messages,
+          tools: AGENT_TOOLS,
+        },
+        onDelta ?? (() => {}),
+        llmOverride
+      )
     );
 
     messages.push({ role: "assistant", content: response.content });
@@ -152,6 +196,7 @@ async function runLoop(
         .eq("id", taskId);
       await logEvent(task.agent_id, taskId, "task_completed", { result: text });
       await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+      onMessagesFinal?.(messages);
       return { outcome: "COMPLETED", result: text };
     }
 
@@ -172,6 +217,7 @@ async function runLoop(
     messages.push({ role: "user", content: toolResults });
 
     if (halted) {
+      onMessagesFinal?.(messages);
       return { outcome: "AWAITING_APPROVAL", transactionId: halted.transactionId, approvalId: halted.approvalId };
     }
   }
@@ -182,5 +228,6 @@ async function runLoop(
     .eq("id", taskId);
   await logEvent(task.agent_id, taskId, "task_failed", { reason: "max_iterations_reached" });
   await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+  onMessagesFinal?.(messages);
   return { outcome: "MAX_ITERATIONS_REACHED" };
 }

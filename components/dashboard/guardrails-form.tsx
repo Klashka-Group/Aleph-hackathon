@@ -27,7 +27,7 @@ export function GuardrailsForm({ agentId, guardrails }: { agentId: string; guard
     <form action={formAction} className="flex flex-col gap-4">
       <input type="hidden" name="agentId" value={agentId} />
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
           <Label htmlFor="dailyLimit">Daily limit (USD₮)</Label>
           <Input id="dailyLimit" name="dailyLimit" defaultValue={guardrails.dailyLimit} required />
@@ -35,15 +35,6 @@ export function GuardrailsForm({ agentId, guardrails }: { agentId: string; guard
         <div className="flex flex-col gap-2">
           <Label htmlFor="perTxLimit">Per-transaction limit (USD₮)</Label>
           <Input id="perTxLimit" name="perTxLimit" defaultValue={guardrails.perTxLimit} required />
-        </div>
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="approvalThreshold">Approval threshold (USD₮)</Label>
-          <Input
-            id="approvalThreshold"
-            name="approvalThreshold"
-            defaultValue={guardrails.approvalThreshold}
-            required
-          />
         </div>
       </div>
 
