@@ -1,5 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 
+const TESTNET_SYMBOLS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"] as const;
+
 /**
  * Tool schemas for AgentPay's autonomous agent.
  *
@@ -14,6 +16,88 @@ import type Anthropic from "@anthropic-ai/sdk";
  */
 
 export const AGENT_TOOLS: Anthropic.Tool[] = [
+  {
+    name: "get_crypto_price",
+    description:
+      "Gets public market data from Binance Spot Testnet for an allowlisted symbol. " +
+      "This is informational only and is separate from x402 and the WDK wallet.",
+    input_schema: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", enum: TESTNET_SYMBOLS },
+      },
+      required: ["symbol"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_testnet_balance",
+    description:
+      "Reads the current virtual Binance Spot Testnet account balances. " +
+      "No real funds are involved.",
+    input_schema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_testnet_portfolio",
+    description:
+      "Shows the non-zero virtual Binance Spot Testnet portfolio, including USDT " +
+      "and crypto balances. Never represents a Mainnet or real-money portfolio.",
+    input_schema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "buy_crypto_testnet",
+    description:
+      "Executes a MARKET BUY on Binance Spot Testnet using a USDT quote amount. " +
+      "The application enforces the Testnet-only policy, symbol allowlist, and " +
+      "maximum trade size before submitting the order.",
+    input_schema: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", enum: TESTNET_SYMBOLS },
+        amountUSDT: { type: "number", exclusiveMinimum: 0 },
+      },
+      required: ["symbol", "amountUSDT"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sell_crypto_testnet",
+    description:
+      "Executes a MARKET SELL on Binance Spot Testnet for an asset quantity. " +
+      "The application checks the Testnet balance, symbol filters, policy, and " +
+      "maximum estimated USDT value before submitting.",
+    input_schema: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", enum: TESTNET_SYMBOLS },
+        quantity: { type: "number", exclusiveMinimum: 0 },
+      },
+      required: ["symbol", "quantity"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_testnet_orders",
+    description:
+      "Reads Binance Spot Testnet open orders, or one order by symbol and orderId. " +
+      "When a symbol is supplied without orderId, recent Testnet trades are also returned.",
+    input_schema: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", enum: TESTNET_SYMBOLS },
+        orderId: { type: "string", pattern: "^[1-9][0-9]*$" },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: "get_wallet_balance",
     description:
