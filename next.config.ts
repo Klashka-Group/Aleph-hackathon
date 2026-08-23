@@ -33,6 +33,15 @@ const nextConfig: NextConfig = {
   // "Cannot find addon '.'" during "Collecting page data" otherwise. Marking
   // these packages external tells Next to leave them as plain `require()`
   // calls resolved by Node at runtime instead of bundling/tracing them.
+  //
+  // Turbopack (Next 16's default production bundler) mishandles this
+  // combined with @tetherto/wdk's conditional "bare"/"default" exports map:
+  // it externalizes the import under a corrupted, content-hashed specifier
+  // (e.g. "@tetherto/wdk-<hash>") that doesn't exist anywhere, so any page
+  // touching the WDK wallet 500s at runtime with ERR_MODULE_NOT_FOUND.
+  // Webpack's externals handling doesn't have this bug, so package.json's
+  // "build" script runs `next build --webpack` (Next's documented escape
+  // hatch — see the version-16 upgrade guide) until this is fixed upstream.
   serverExternalPackages: [
     "sodium-native",
     "bare-node-runtime",
