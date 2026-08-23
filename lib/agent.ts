@@ -36,6 +36,10 @@ interface AgentRow {
   status: AgentStatus;
   daily_budget: string | number;
   approval_threshold: string | number;
+  default_stop_loss_pct: string | number | null;
+  default_take_profit_pct: string | number | null;
+  preferred_trading_symbols: string[];
+  trading_notes: string | null;
   llm_provider: LlmProvider | null;
   llm_api_key_encrypted: string | null;
 }
@@ -170,7 +174,9 @@ export async function runAgentTask(
 
   const { data: agent, error: agentError } = await supabase
     .from("agents")
-    .select("id, status, daily_budget, approval_threshold, llm_provider, llm_api_key_encrypted")
+    .select(
+      "id, status, daily_budget, approval_threshold, default_stop_loss_pct, default_take_profit_pct, preferred_trading_symbols, trading_notes, llm_provider, llm_api_key_encrypted"
+    )
     .eq("id", task.agent_id)
     .maybeSingle();
   if (agentError || !agent) return { outcome: "FAILED", reason: "Agent was not found." };
@@ -232,6 +238,10 @@ async function runLoop(
   const system = buildSystemPrompt({
     dailyBudget: String(agent.daily_budget),
     approvalThreshold: String(agent.approval_threshold),
+    defaultStopLossPct: agent.default_stop_loss_pct !== null ? String(agent.default_stop_loss_pct) : null,
+    defaultTakeProfitPct: agent.default_take_profit_pct !== null ? String(agent.default_take_profit_pct) : null,
+    preferredTradingSymbols: agent.preferred_trading_symbols,
+    tradingNotes: agent.trading_notes,
   });
 
   const checkpoint = parseAgentCheckpoint(task.checkpoint);

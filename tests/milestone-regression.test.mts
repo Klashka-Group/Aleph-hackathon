@@ -23,6 +23,11 @@ test("M0: agent tool contracts remain complete and unique", () => {
     "buy_crypto_testnet",
     "sell_crypto_testnet",
     "get_testnet_orders",
+    "save_trading_preferences",
+    "set_stop_loss_take_profit",
+    "cancel_position_watch",
+    "get_position_watches",
+    "get_market_overview",
     "get_wallet_balance",
     "check_policy",
     "send_payment",
@@ -48,6 +53,28 @@ test("M0: agent tool contracts remain complete and unique", () => {
   assert.deepEqual(paymentTool?.input_schema.required, ["recipient", "amount"]);
   const httpTool = AGENT_TOOLS.find(({ name }) => name === "make_http_request");
   assert.deepEqual(httpTool?.input_schema.required, ["url"]);
+
+  const thresholdSchema = {
+    type: "object",
+    properties: {
+      value: { type: "number", exclusiveMinimum: 0 },
+      unit: { type: "string", enum: ["PERCENT", "RATIO"] },
+    },
+    required: ["value", "unit"],
+    additionalProperties: false,
+  };
+  for (const toolName of ["buy_crypto_testnet", "save_trading_preferences", "set_stop_loss_take_profit"] as const) {
+    const properties = toolProperties(toolName);
+    assert.deepEqual(properties.stopLoss, thresholdSchema);
+    assert.deepEqual(properties.takeProfit, thresholdSchema);
+    assert.equal(properties.stopLossPct, undefined);
+    assert.equal(properties.takeProfitPct, undefined);
+  }
+
+  assert.deepEqual(toolProperties("save_trading_preferences").symbols, {
+    type: "array",
+    items: { type: "string", enum: ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"] },
+  });
 });
 
 test("M0/M3 contract: system prompt preserves financial guardrails", () => {
@@ -135,6 +162,12 @@ test("M0: environment template documents every required integration variable", a
 
 async function readRepositoryFile(path: string): Promise<string> {
   return readFile(`${repositoryRoot}${path}`, "utf8");
+}
+
+function toolProperties(toolName: string): Record<string, unknown> {
+  const properties = AGENT_TOOLS.find(({ name }) => name === toolName)?.input_schema.properties;
+  assert.ok(properties && typeof properties === "object" && !Array.isArray(properties));
+  return properties as Record<string, unknown>;
 }
 
 function withEnvironmentRemoved(keys: string[], assertion: () => void): void {

@@ -1,7 +1,19 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { BinanceClientError, BinanceTestnetClient } from "@/lib/binance/client";
 import { BinancePolicyError, evaluateBinanceTradePolicy } from "@/lib/binance/policy";
+import { get24hrTicker } from "@/lib/binance/market-data";
+import {
+  cancelPositionWatch,
+  createPositionWatch,
+  listPositionWatches,
+} from "@/lib/binance/position-watches";
+import { ensureWatcherStarted } from "@/lib/binance/position-watcher";
+import { updateTradingDefaults } from "@/lib/dashboard-data";
 import { getSupabaseClient } from "@/lib/supabase-client";
+import {
+  normalizeTradingThreshold,
+  type TradingThresholdInput,
+} from "@/lib/trading-thresholds";
 import { toBaseUnits } from "@/lib/wdk-client";
 import { evaluatePaymentPolicy } from "@/lib/payment-policy";
 import { getDailySpending } from "@/lib/guardrails";
@@ -92,6 +104,16 @@ export async function dispatchToolCall(
         return await handleSellCryptoTestnet(toolUse, context, dependencies);
       case "get_testnet_orders":
         return await handleGetTestnetOrders(toolUse, context, dependencies);
+      case "save_trading_preferences":
+        return await handleSaveTradingPreferences(toolUse, context, dependencies);
+      case "set_stop_loss_take_profit":
+        return await handleSetStopLossTakeProfit(toolUse, context, dependencies);
+      case "cancel_position_watch":
+        return await handleCancelPositionWatch(toolUse, context, dependencies);
+      case "get_position_watches":
+        return await handleGetPositionWatches(toolUse, context);
+      case "get_market_overview":
+        return await handleGetMarketOverview(toolUse, context, dependencies);
       case "get_wallet_balance":
         return await handleGetWalletBalance(toolUse, context, dependencies);
       case "check_policy":
@@ -228,6 +250,7 @@ async function handleBuyCryptoTestnet(
   dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
+  normalizedTradingThresholds(input);
   const symbol = requireTestnetSymbol(input);
   const amountUSDT = requirePositiveNumber(input, "amountUSDT");
   return executeTestnetTrade(toolUse, context, {
@@ -362,6 +385,213 @@ async function handleGetTestnetOrders(
   const recentTrades = symbol ? await client.getRecentTrades(symbol) : undefined;
   await logBinanceEvent(context, "testnet_orders_checked", { symbol, openOrderCount: openOrders.length }, dependencies);
   return { result: toolResult(toolUse.id, testnetResult({ type: "ORDERS", openOrders, recentTrades })) };
+}
+
+const MARKET_OVERVIEW_SYMBOLS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"] as const;
+
+function optionalTradingThreshold(
+  record: Record<string, unknown>,
+  key: string,
+  kind: "STOP_LOSS" | "TAKE_PROFIT"
+): number | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  return normalizeTradingThreshold(value as TradingThresholdInput, kind);
+}
+
+function optionalTradingSymbols(record: Record<string, unknown>): string[] | undefined {
+  const value = record.symbols;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error('"symbols" must be an array.');
+
+  const symbols = value.map((entry) => {
+    if (typeof entry !== "string") throw new Error('"symbols" entries must be strings.');
+    const symbol = entry.toUpperCase();
+    if (!MARKET_OVERVIEW_SYMBOLS.includes(symbol as (typeof MARKET_OVERVIEW_SYMBOLS)[number])) {
+      throw new BinancePolicyError("Symbol is not in the configured Testnet tool allowlist.");
+    }
+    return symbol;
+  });
+  return [...new Set(symbols)];
+}
+
+function normalizedTradingThresholds(input: Record<string, unknown>): {
+  stopLossPct?: number;
+  takeProfitPct?: number;
+} {
+  return {
+    stopLossPct: optionalTradingThreshold(input, "stopLoss", "STOP_LOSS"),
+    takeProfitPct: optionalTradingThreshold(input, "takeProfit", "TAKE_PROFIT"),
+  };
+}
+
+function canonicalThreshold(value: number | undefined): string | undefined {
+  return value === undefined ? undefined : String(value);
+}
+
+async function handleSaveTradingPreferences(
+  toolUse: Anthropic.ToolUseBlock,
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
+): Promise<ToolDispatchResult> {
+  const input = asRecord(toolUse.input);
+  const { stopLossPct, takeProfitPct } = normalizedTradingThresholds(input);
+  const symbols = optionalTradingSymbols(input);
+  const notes = optionalString(input, "notes");
+  if (stopLossPct === undefined && takeProfitPct === undefined && symbols === undefined && notes === undefined) {
+    throw new Error("Provide at least one of stopLoss, takeProfit, symbols, or notes.");
+  }
+
+  await updateTradingDefaults(context.agentId, {
+    defaultStopLossPct: canonicalThreshold(stopLossPct),
+    defaultTakeProfitPct: canonicalThreshold(takeProfitPct),
+    preferredTradingSymbols: symbols,
+    tradingNotes: notes,
+  });
+  await logBinanceEvent(
+    context,
+    "trading_preferences_saved",
+    { stopLossPct, takeProfitPct, symbols, notes },
+    dependencies
+  );
+
+  return {
+    result: toolResult(
+      toolUse.id,
+      testnetResult({ type: "TRADING_PREFERENCES_SAVED", stopLossPct, takeProfitPct, symbols, notes })
+    ),
+  };
+}
+
+async function handleSetStopLossTakeProfit(
+  toolUse: Anthropic.ToolUseBlock,
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
+): Promise<ToolDispatchResult> {
+  const input = asRecord(toolUse.input);
+  const symbol = requireTestnetSymbol(input);
+  const orderId = requireString(input, "orderId");
+  const { stopLossPct, takeProfitPct } = normalizedTradingThresholds(input);
+  if (stopLossPct === undefined && takeProfitPct === undefined) {
+    throw new Error('At least one of "stopLoss" or "takeProfit" is required.');
+  }
+
+  const client = new BinanceTestnetClient();
+  const order = await client.getOrder(symbol, orderId);
+  if (order.side !== "BUY" || order.status !== "FILLED") {
+    throw new Error("A stop-loss/take-profit watch can only be created on a filled BUY order.");
+  }
+  if (!order.cummulativeQuoteQty || Number(order.executedQty) <= 0) {
+    throw new Error("The order record is missing the data needed to derive an entry price.");
+  }
+  const entryPrice = divideDecimalStrings(order.cummulativeQuoteQty, order.executedQty);
+
+  const watch = await createPositionWatch({
+    agentId: context.agentId,
+    taskId: context.taskId,
+    symbol,
+    sourceOrderId: String(order.orderId),
+    entryPrice,
+    quantity: order.executedQty,
+    stopLossPct: canonicalThreshold(stopLossPct),
+    takeProfitPct: canonicalThreshold(takeProfitPct),
+  });
+  ensureWatcherStarted();
+
+  const stopLossPrice = stopLossPct !== undefined ? Number(entryPrice) * (1 - stopLossPct / 100) : undefined;
+  const takeProfitPrice = takeProfitPct !== undefined ? Number(entryPrice) * (1 + takeProfitPct / 100) : undefined;
+  await logBinanceEvent(context, "position_watch_created", {
+    watchId: watch.id,
+    symbol,
+    entryPrice,
+    quantity: order.executedQty,
+    stopLossPct,
+    takeProfitPct,
+  }, dependencies);
+
+  return {
+    result: toolResult(
+      toolUse.id,
+      testnetResult({
+        type: "POSITION_WATCH_CREATED",
+        watchId: watch.id,
+        symbol,
+        entryPrice,
+        quantity: order.executedQty,
+        stopLossPrice,
+        takeProfitPrice,
+      })
+    ),
+  };
+}
+
+async function handleCancelPositionWatch(
+  toolUse: Anthropic.ToolUseBlock,
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
+): Promise<ToolDispatchResult> {
+  const input = asRecord(toolUse.input);
+  const watchId = requireString(input, "watchId");
+  const watch = await cancelPositionWatch(watchId, context.agentId);
+  if (!watch) {
+    return {
+      result: toolResult(
+        toolUse.id,
+        "No open position watch with that id was found for this agent.",
+        true
+      ),
+    };
+  }
+  await logBinanceEvent(context, "position_watch_cancelled", { watchId: watch.id, symbol: watch.symbol }, dependencies);
+  return { result: toolResult(toolUse.id, testnetResult({ type: "POSITION_WATCH_CANCELLED", watchId: watch.id })) };
+}
+
+async function handleGetPositionWatches(
+  toolUse: Anthropic.ToolUseBlock,
+  context: AgentExecutionContext
+): Promise<ToolDispatchResult> {
+  const watches = await listPositionWatches(context.agentId);
+  return { result: toolResult(toolUse.id, testnetResult({ type: "POSITION_WATCHES", watches })) };
+}
+
+async function handleGetMarketOverview(
+  toolUse: Anthropic.ToolUseBlock,
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
+): Promise<ToolDispatchResult> {
+  const input = asRecord(toolUse.input);
+  const requested = input.symbols;
+  let symbols: string[];
+  if (requested === undefined) {
+    symbols = [...MARKET_OVERVIEW_SYMBOLS];
+  } else {
+    if (!Array.isArray(requested) || requested.length === 0) {
+      throw new Error('"symbols" must be a non-empty array.');
+    }
+    symbols = requested.map((entry) => {
+      if (typeof entry !== "string") throw new Error('"symbols" entries must be strings.');
+      const upper = entry.toUpperCase();
+      if (!MARKET_OVERVIEW_SYMBOLS.includes(upper as (typeof MARKET_OVERVIEW_SYMBOLS)[number])) {
+        throw new BinancePolicyError("Symbol is not in the configured Testnet tool allowlist.");
+      }
+      return upper;
+    });
+  }
+
+  const settled = await Promise.allSettled(symbols.map((symbol) => get24hrTicker(symbol)));
+  const tickers = settled
+    .filter((entry): entry is PromiseFulfilledResult<Awaited<ReturnType<typeof get24hrTicker>>> => entry.status === "fulfilled")
+    .map((entry) => entry.value);
+  await logBinanceEvent(context, "market_overview_checked", { symbolCount: tickers.length }, dependencies);
+  return { result: toolResult(toolUse.id, testnetResult({ type: "MARKET_OVERVIEW", tickers })) };
+}
+
+/** Exported for direct unit testing — see tests/binance-position-watch.test.mts. */
+export function divideDecimalStrings(numerator: string, denominator: string): string {
+  const result = Number(numerator) / Number(denominator);
+  if (!Number.isFinite(result)) throw new Error("Could not compute a price from the order record.");
+  const fixed = result.toFixed(8).replace(/0+$/, "").replace(/\.$/, "");
+  return fixed || "0";
 }
 
 function multiplyDecimalStrings(left: string, right: string): string {

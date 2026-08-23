@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import type { Agent, Task } from "../lib/types.ts";
+import { buildSystemPrompt } from "../lib/system-prompt.ts";
 
 const migrationUrl = new URL(
   "../supabase/migrations/20260823050000_conversational_trading_continuity.sql",
@@ -78,4 +79,30 @@ test("conversation schema persists origin, STOPPED, symbols, and trade reservati
     assert.match(migrationSql, clause);
     assert.match(schemaSql, clause);
   }
+});
+
+test("complete structured trading defaults skip onboarding even when notes are absent", () => {
+  const prompt = buildSystemPrompt({
+    dailyBudget: "1",
+    approvalThreshold: "0.5",
+    defaultStopLossPct: "10",
+    defaultTakeProfitPct: "15",
+    preferredTradingSymbols: ["ETHUSDT"],
+    tradingNotes: null,
+  });
+
+  assert.match(prompt, /SL 10%/);
+  assert.match(prompt, /TP 15%/);
+  assert.match(prompt, /ETHUSDT/);
+  assert.doesNotMatch(prompt, /Before your first Binance trade/i);
+  assert.match(prompt, /ask only for missing required fields/i);
+  assert.match(prompt, /notes are optional/i);
+  assert.match(prompt, /short confirmations continue the last proposal/i);
+  assert.match(prompt, /preserve the dominant language/i);
+  assert.match(prompt, /do not introduce KAI again or enumerate capabilities during a pending intent/i);
+  assert.match(prompt, /never expose internal tool names to the user/i);
+  assert.match(prompt, /an explicit current symbol overrides saved symbols/i);
+  assert.match(prompt, /execute a complete Testnet buy without a second conversational confirmation/i);
+  assert.match(prompt, /one Binance order maximum per task/i);
+  assert.match(prompt, /0\.10 without %.*ratio.*10%/i);
 });
