@@ -63,7 +63,15 @@ export async function POST(request: NextRequest) {
   const stream = new ReadableStream({
     async start(controller) {
       const send = (event: Record<string, unknown>) => {
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        // The client can disconnect mid-stream (navigation, reload, an
+        // autonomous-mode abort) while the agent loop is still writing —
+        // the task/messages are already persisted at that point, so a
+        // failed write here is just noise, not a real failure.
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          // ignore — destination stream already closed
+        }
       };
       send({ type: "task_created", taskId: task.id });
       try {
@@ -84,7 +92,11 @@ export async function POST(request: NextRequest) {
           reason: loopError instanceof Error ? loopError.message : String(loopError),
         });
       } finally {
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // ignore — already closed by the client disconnecting
+        }
       }
     },
   });

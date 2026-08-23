@@ -11,6 +11,7 @@ import { EventRow } from "@/components/dashboard/event-row";
 import { AgentChat } from "@/components/dashboard/agent-chat";
 import { PnlChart, type DailyPnl } from "@/components/dashboard/pnl-chart";
 import { getTransactionHistory } from "@/lib/wallet";
+import { getAutonomousFrames } from "@/lib/frames";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +53,7 @@ export default async function OverviewPage() {
   ]);
 
   const dailyPnl = buildDailyPnl(transactions);
+  const autonomousFrames = getAutonomousFrames();
 
   return (
     <div className="flex h-full flex-col gap-4">
@@ -133,7 +135,7 @@ export default async function OverviewPage() {
       <div className="grid min-h-0 flex-1 items-stretch gap-3 lg:grid-cols-2">
         <Card size="sm" className="flex h-full min-h-0 flex-col overflow-hidden">
           <CardContent className="min-h-0 flex-1 px-0">
-            <AgentChat agentId={agent.id} tasks={tasks} agentStatus={agent.status} />
+            <AgentChat agentId={agent.id} tasks={tasks} agentStatus={agent.status} frames={autonomousFrames} />
           </CardContent>
         </Card>
 
