@@ -2,7 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { createAgent, getAgentByOwner, getLlmSettings, updateLlmSettings } from "@/lib/dashboard-data";
-import { ApprovalAlreadyDecidedError, ApprovalNotFoundError, decideApproval, getApproval } from "@/lib/approvals";
+import { ApprovalAlreadyDecidedError, ApprovalNotFoundError, getApproval } from "@/lib/approvals";
+import { decideApprovalAndResume } from "@/lib/approval-workflow";
 import { getSessionAddress } from "@/lib/auth";
 import { updateGuardrails } from "@/lib/guardrails";
 import { getSupabaseClient } from "@/lib/supabase-client";
@@ -87,10 +88,18 @@ export async function decideApprovalAction(
       return { ok: false, error: "This approval does not belong to your agent." };
     }
 
-    const result = await decideApproval({ approvalId, decision, approvedBy: sessionAddress, memo });
+    const result = await decideApprovalAndResume({
+      approvalId,
+      decision,
+      approvedBy: sessionAddress,
+      memo,
+    });
     revalidatePath("/dashboard", "layout");
     if (result.transactionStatus === "FAILED" && result.failureReason) {
       return { ok: false, error: `Approved, but execution failed: ${result.failureReason}` };
+    }
+    if (result.resumeOutcome?.outcome === "FAILED") {
+      return { ok: false, error: `Approval saved, but the task could not resume: ${result.resumeOutcome.reason}` };
     }
     return { ok: true };
   } catch (error) {

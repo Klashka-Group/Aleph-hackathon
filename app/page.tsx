@@ -1,11 +1,10 @@
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { LandingNavbar } from "@/components/landing/landing-navbar";
+import ColorBends from "@/components/landing/color-bends-background";
+import DotField from "@/components/DotField";
+import { LandingHero } from "@/components/landing/landing-hero";
+import { LandingBento } from "@/components/landing/landing-bento";
+import { LandingFooter } from "@/components/landing/landing-footer";
+import { TechnologyMarquee } from "@/components/landing/technology-marquee";
 
 export default function Home() {
   return (

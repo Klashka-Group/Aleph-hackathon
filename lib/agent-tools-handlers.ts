@@ -24,7 +24,9 @@ export interface PendingX402Requirement {
   requirementId: string;
   amount: string;
   recipient: string;
+  domain: string;
   createdAt: string;
+  paymentTxHash?: string;
 }
 
 /** One per task run. Tracks unpaid x402 requirements per URL so make_http_request can transparently retry after payment. */
@@ -49,24 +51,45 @@ export interface ToolDispatchResult {
   approvalInfo?: { transactionId: string; approvalId: string };
 }
 
+export interface AgentToolDependencies {
+  getSupabaseClient: typeof getSupabaseClient;
+  evaluatePaymentPolicy: typeof evaluatePaymentPolicy;
+  getDailySpending: typeof getDailySpending;
+  getUsdtBalance: typeof getUsdtBalance;
+  sendUsdtPayment: typeof sendUsdtPayment;
+  makeX402Request: typeof makeX402Request;
+  retryX402Payment: typeof retryX402Payment;
+}
+
+const defaultDependencies: AgentToolDependencies = {
+  getSupabaseClient,
+  evaluatePaymentPolicy,
+  getDailySpending,
+  getUsdtBalance,
+  sendUsdtPayment,
+  makeX402Request,
+  retryX402Payment,
+};
+
 export async function dispatchToolCall(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies = defaultDependencies
 ): Promise<ToolDispatchResult> {
   try {
     switch (toolUse.name) {
       case "get_wallet_balance":
-        return await handleGetWalletBalance(toolUse, context);
+        return await handleGetWalletBalance(toolUse, context, dependencies);
       case "check_policy":
-        return await handleCheckPolicy(toolUse, context);
+        return await handleCheckPolicy(toolUse, context, dependencies);
       case "send_payment":
-        return await handleSendPayment(toolUse, context);
+        return await handleSendPayment(toolUse, context, dependencies);
       case "make_http_request":
-        return await handleMakeHttpRequest(toolUse, context);
+        return await handleMakeHttpRequest(toolUse, context, dependencies);
       case "log_event":
-        return await handleLogEvent(toolUse, context);
+        return await handleLogEvent(toolUse, context, dependencies);
       case "get_task_context":
-        return await handleGetTaskContext(toolUse, context);
+        return await handleGetTaskContext(toolUse, context, dependencies);
       default:
         return { result: toolResult(toolUse.id, `Unknown tool: ${toolUse.name}`, true) };
     }
@@ -105,9 +128,10 @@ async function logEvent(
   agentId: string,
   taskId: string,
   eventType: string,
-  details: Record<string, unknown>
+  details: Record<string, unknown>,
+  dependencies: AgentToolDependencies
 ): Promise<void> {
-  const { error } = await getSupabaseClient().from("events").insert({
+  const { error } = await dependencies.getSupabaseClient().from("events").insert({
     agent_id: agentId,
     task_id: taskId,
     event_type: eventType,
@@ -118,15 +142,17 @@ async function logEvent(
 
 async function handleGetWalletBalance(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
-  const balance = await getUsdtBalance(context.agentId);
+  const balance = await dependencies.getUsdtBalance(context.agentId);
   return { result: toolResult(toolUse.id, JSON.stringify(balance)) };
 }
 
 async function handleCheckPolicy(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const action = requireString(input, "action");
@@ -146,8 +172,8 @@ async function handleCheckPolicy(
     recipient,
     domain,
     taskId: context.taskId,
-  });
-  const policy = await evaluatePaymentPolicy({
+  }, dependencies);
+  const policy = await dependencies.evaluatePaymentPolicy({
     agentId: context.agentId,
     recipient,
     amountBaseUnits,
@@ -162,27 +188,34 @@ async function handleCheckPolicy(
     domain,
     reason: policy.reason,
     taskId: context.taskId,
-  });
+  }, dependencies);
   return { result: toolResult(toolUse.id, JSON.stringify(policy)) };
 }
 
 async function handleSendPayment(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const recipient = requireString(input, "recipient");
   const amount = requireString(input, "amount");
   const reason = optionalString(input, "reason");
 
-  const result = await sendUsdtPayment({
+  const pendingX402 = findPendingX402Payment(context, recipient, amount);
+  const result = await dependencies.sendUsdtPayment({
     agentId: context.agentId,
     recipient,
     amount,
     taskId: context.taskId,
-    type: "direct_transfer",
+    type: pendingX402 ? "x402_payment" : "direct_transfer",
+    domain: pendingX402?.requirement.domain,
     reason,
   });
+
+  if (result.status === "SUCCESS" && pendingX402) {
+    pendingX402.requirement.paymentTxHash = result.hash;
+  }
 
   if (result.status === "AWAITING_APPROVAL") {
     return {
@@ -199,13 +232,36 @@ async function handleSendPayment(
   return { result: toolResult(toolUse.id, JSON.stringify(result)) };
 }
 
+function findPendingX402Payment(
+  context: AgentExecutionContext,
+  recipient: string,
+  amount: string
+): { url: string; requirement: PendingX402Requirement } | undefined {
+  let match: { url: string; requirement: PendingX402Requirement } | undefined;
+  for (const [url, requirement] of context.pendingX402) {
+    if (
+      requirement.recipient.toLowerCase() === recipient.toLowerCase() &&
+      amountsEqual(requirement.amount, amount)
+    ) {
+      if (match) {
+        throw new Error(
+          "Payment matches multiple pending x402 requirements; retry one API request before paying another."
+        );
+      }
+      match = { url, requirement };
+    }
+  }
+  return match;
+}
+
 async function findConfirmedPayment(
   agentId: string,
   recipient: string,
   amount: string,
-  sinceIso: string
+  sinceIso: string,
+  dependencies: AgentToolDependencies
 ): Promise<string | null> {
-  const { data, error } = await getSupabaseClient()
+  const { data, error } = await dependencies.getSupabaseClient()
     .from("transactions")
     .select("tx_hash, amount")
     .eq("agent_id", agentId)
@@ -237,7 +293,8 @@ function parseHeaders(value: unknown): Record<string, string> | undefined {
  */
 async function handleMakeHttpRequest(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const url = requireString(input, "url");
@@ -247,14 +304,17 @@ async function handleMakeHttpRequest(
 
   const pending = context.pendingX402.get(url);
   if (pending) {
-    const paidTxHash = await findConfirmedPayment(
-      context.agentId,
-      pending.recipient,
-      pending.amount,
-      pending.createdAt
-    );
+    const paidTxHash =
+      pending.paymentTxHash ??
+      (await findConfirmedPayment(
+        context.agentId,
+        pending.recipient,
+        pending.amount,
+        pending.createdAt,
+        dependencies
+      ));
     if (paidTxHash) {
-      const retried = await retryX402Payment({
+      const retried = await dependencies.retryX402Payment({
         originalRequestId: pending.requirementId,
         paymentTxHash: paidTxHash,
       });
@@ -266,7 +326,7 @@ async function handleMakeHttpRequest(
     // No confirmed payment yet (model hasn't paid, or check_policy rejected it) — fall through to a fresh request.
   }
 
-  const outcome = await makeX402Request(
+  const outcome = await dependencies.makeX402Request(
     { url, method, headers, body, agentId: context.agentId, taskId: context.taskId },
     context.allowedOrigin
   );
@@ -276,6 +336,7 @@ async function handleMakeHttpRequest(
       requirementId: outcome.paymentRequired.id,
       amount: outcome.paymentRequired.amount,
       recipient: outcome.paymentRequired.recipient,
+      domain: new URL(outcome.paymentRequired.requestUrl).hostname,
       createdAt: new Date().toISOString(),
     });
     return {
@@ -297,7 +358,8 @@ async function handleMakeHttpRequest(
 
 async function handleLogEvent(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
   const input = asRecord(toolUse.input);
   const eventType = requireString(input, "eventType");
@@ -308,20 +370,27 @@ async function handleLogEvent(
   }
   const serialized = JSON.stringify(details ?? {});
   if (serialized.length > 8_000) throw new Error('"details" is too large.');
-  await logEvent(context.agentId, context.taskId, eventType, (details ?? {}) as Record<string, unknown>);
+  await logEvent(
+    context.agentId,
+    context.taskId,
+    eventType,
+    (details ?? {}) as Record<string, unknown>,
+    dependencies
+  );
   return { result: toolResult(toolUse.id, "Event logged.") };
 }
 
 async function handleGetTaskContext(
   toolUse: Anthropic.ToolUseBlock,
-  context: AgentExecutionContext
+  context: AgentExecutionContext,
+  dependencies: AgentToolDependencies
 ): Promise<ToolDispatchResult> {
-  const supabase = getSupabaseClient();
+  const supabase = dependencies.getSupabaseClient();
   const [{ data: task, error: taskError }, { data: agent, error: agentError }, spending, balance] = await Promise.all([
     supabase.from("tasks").select("id, title, status").eq("id", context.taskId).maybeSingle(),
     supabase.from("agents").select("id, daily_budget, approval_threshold").eq("id", context.agentId).maybeSingle(),
-    getDailySpending(context.agentId),
-    getUsdtBalance(context.agentId),
+    dependencies.getDailySpending(context.agentId),
+    dependencies.getUsdtBalance(context.agentId),
   ]);
   if (taskError || agentError) throw new Error("Could not load task context.");
   return {

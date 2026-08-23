@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bot, Send, Square, User } from "lucide-react";
+import { Send, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
@@ -65,8 +65,9 @@ function Bubble({
   return (
     <div className={cn("flex items-end gap-2", isUser ? "justify-end" : "justify-start")}>
       {!isUser && (
-        <span className="mb-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-          <Bot className="size-3.5" />
+        <span className="mb-0.5 flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary/15">
+          {/* eslint-disable-next-line @next/next/no-img-element -- fixed decorative mascot icon, no need for next/image optimization */}
+          <img src="/frames/frame1.png" alt="" className="size-full object-contain p-0.5" draggable={false} />
         </span>
       )}
       <div
@@ -178,6 +179,28 @@ function AutonomousRoundRow({ round }: { round: AutonomousRound }) {
 }
 
 function AutonomousOverlay({ log, onStop }: { log: AutonomousRound[]; onStop: () => void }) {
+const SPRITE_FRAME_INTERVAL_MS = 180;
+
+function SpriteAnimation({ frames }: { frames: string[] }) {
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    if (frames.length <= 1) return;
+    const id = setInterval(() => setIndex((prev) => (prev + 1) % frames.length), SPRITE_FRAME_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [frames.length]);
+
+  if (frames.length === 0) return null;
+
+  return (
+    <div className="flex size-20 shrink-0 items-center justify-center rounded-2xl bg-primary/10">
+      {/* eslint-disable-next-line @next/next/no-img-element -- frame count/size is dynamic (public/frames), unknown at build time */}
+      <img src={frames[index]} alt="" className="size-16 object-contain" draggable={false} />
+    </div>
+  );
+}
+
+function AutonomousOverlay({ log, frames }: { log: AutonomousRound[]; frames: string[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -195,6 +218,14 @@ function AutonomousOverlay({ log, onStop }: { log: AutonomousRound[]; onStop: ()
           <Square className="size-3.5" />
           Detener
         </Button>
+      <div className="flex shrink-0 items-center gap-3">
+        <SpriteAnimation frames={frames} />
+        <div className="flex items-center gap-2 text-sm font-medium text-primary">
+          {frames.length === 0 && (
+            <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+          )}
+          Ejecutando tareas de forma autónoma…
+        </div>
       </div>
       <KaiSpriteAnimation />
       <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
@@ -211,10 +242,12 @@ export function AgentChat({
   agentId,
   tasks,
   agentStatus,
+  frames = [],
 }: {
   agentId: string;
   tasks: Task[];
   agentStatus: AgentStatus;
+  frames?: string[];
 }) {
   const router = useRouter();
   const [streaming, setStreaming] = useState<StreamingTask[]>([]);
@@ -463,7 +496,8 @@ export function AgentChat({
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex shrink-0 items-center justify-between border-b px-4 py-2">
         <span className="flex items-center gap-2 text-sm font-medium">
-          <Bot className="size-4 text-primary" />
+          {/* eslint-disable-next-line @next/next/no-img-element -- fixed decorative mascot icon */}
+          <img src="/frames/frame1.png" alt="" className="size-5 object-contain" draggable={false} />
           Agente
         </span>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -473,13 +507,14 @@ export function AgentChat({
       </div>
 
       {autonomous ? (
-        <AutonomousOverlay log={autonomousLog} onStop={() => void stopAutonomousMode()} />
+        <AutonomousOverlay log={autonomousLog} frames={frames} />
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
             {ordered.length === 0 && visibleStreaming.length === 0 && (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
-                <Bot className="size-8 opacity-40" />
+                {/* eslint-disable-next-line @next/next/no-img-element -- fixed decorative mascot icon */}
+                <img src="/frames/frame1.png" alt="" className="size-12 object-contain opacity-60" draggable={false} />
                 <p className="text-sm">Escribile una tarea al agente o probá un botón de abajo.</p>
               </div>
             )}

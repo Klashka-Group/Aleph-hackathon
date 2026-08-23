@@ -1,4 +1,10 @@
-import { domainMatches, getDailySpending, loadGuardrails, parseDecimalToBaseUnits } from "@/lib/guardrails";
+import {
+  domainMatches,
+  getDailySpending,
+  loadGuardrails,
+  parseDecimalToBaseUnits,
+  type Guardrails,
+} from "@/lib/guardrails";
 
 export type PaymentPolicyDecision = "REQUIRES_APPROVAL" | "REJECTED";
 
@@ -23,6 +29,37 @@ export async function evaluatePaymentPolicy(input: {
 }): Promise<{ decision: PaymentPolicyDecision; reason: string }> {
   const guardrails = await loadGuardrails(input.agentId);
   if (!guardrails) return { decision: "REJECTED", reason: "No valid policy exists for this agent." };
+
+  const withoutExistingSpend = evaluatePaymentPolicyRules({
+    ...input,
+    guardrails,
+    spentBaseUnits: 0n,
+  });
+  if (withoutExistingSpend.decision === "REJECTED") return withoutExistingSpend;
+
+  const spending = await getDailySpending(input.agentId, input.decimals);
+  return evaluatePaymentPolicyRules({
+    ...input,
+    guardrails,
+    spentBaseUnits: spending.spentBaseUnits,
+  });
+}
+
+/**
+ * Pure policy decision used by the runtime and deterministic integration
+ * tests. Database reads stay in evaluatePaymentPolicy; every guardrail and
+ * monetary comparison lives here so the tested rules are the production
+ * rules.
+ */
+export function evaluatePaymentPolicyRules(input: {
+  recipient: string;
+  amountBaseUnits: bigint;
+  decimals: number;
+  domain?: string;
+  guardrails: Guardrails;
+  spentBaseUnits: bigint;
+}): { decision: PaymentPolicyDecision; reason: string } {
+  const { guardrails } = input;
 
   const perTx = parseDecimalToBaseUnits(guardrails.perTxLimit, input.decimals);
   const dailyLimit = parseDecimalToBaseUnits(guardrails.dailyLimit, input.decimals);
@@ -54,8 +91,7 @@ export async function evaluatePaymentPolicy(input: {
 
   if (input.amountBaseUnits > perTx) return { decision: "REJECTED", reason: "Per-transaction limit exceeded." };
 
-  const spending = await getDailySpending(input.agentId, input.decimals);
-  if (spending.spentBaseUnits + input.amountBaseUnits > dailyLimit) {
+  if (input.spentBaseUnits + input.amountBaseUnits > dailyLimit) {
     return { decision: "REJECTED", reason: "Daily budget exceeded." };
   }
 

@@ -9,6 +9,7 @@ import {
   saveSessionMessages,
   stopSession,
 } from "@/lib/autonomous-sessions";
+import { getSessionMessages, saveSessionMessages } from "@/lib/autonomous-sessions";
 import { getAgentByOwner } from "@/lib/dashboard-data";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { enforceRateLimit, noStoreJson, readJsonObject, requireSameOrigin } from "@/lib/security";
@@ -24,7 +25,7 @@ const bodySchema = z.object({
   // conversation — including every prior tool call/result — instead of
   // starting fresh. Absent for regular human-typed chat messages.
   sessionId: z.string().trim().min(1).max(200).optional(),
-});
+}).strict();
 
 /**
  * Browser-facing streaming sibling of /api/agent/task. Gated by the human
@@ -49,7 +50,10 @@ export async function POST(request: NextRequest) {
 
   const ownAgent = await getAgentByOwner(sessionAddress);
   if (!ownAgent || ownAgent.id !== body.agentId) {
-    return noStoreJson({ error: "Forbidden." }, { status: 403 });
+    return noStoreJson({ error: "This agent does not belong to your wallet." }, { status: 403 });
+  }
+  if (ownAgent.status === "RUNNING" || ownAgent.status === "AWAITING_APPROVAL") {
+    return noStoreJson({ error: "The agent is already handling a task." }, { status: 409 });
   }
 
   const supabase = getSupabaseClient();
@@ -74,6 +78,15 @@ export async function POST(request: NextRequest) {
       const send = (event: Record<string, unknown>) => {
         if (abortController.signal.aborted) return;
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        // The client can disconnect mid-stream (navigation, reload, an
+        // autonomous-mode abort) while the agent loop is still writing —
+        // the task/messages are already persisted at that point, so a
+        // failed write here is just noise, not a real failure.
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          // ignore — destination stream already closed
+        }
       };
       send({ type: "task_created", taskId: task.id });
       try {
@@ -81,14 +94,17 @@ export async function POST(request: NextRequest) {
           abortController.abort();
         }
         const priorMessages = body.sessionId ? (getSessionMessages(body.sessionId) ?? undefined) : undefined;
-        const outcome = await runAgentTask(
-          task.id,
-          request.nextUrl.origin,
-          (delta) => send(delta),
+        const outcome = await runAgentTask(task.id, {
+          allowedOrigin: request.nextUrl.origin,
+          onDelta: (delta) => send(delta),
           priorMessages,
           body.sessionId ? (messages) => saveSessionMessages(body.sessionId!, messages) : undefined,
           abortController.signal
         );
+          onMessagesFinal: body.sessionId
+            ? (messages) => saveSessionMessages(body.sessionId!, messages)
+            : undefined,
+        });
         send({ type: "done", ...outcome });
       } catch (loopError) {
         send({
@@ -102,7 +118,7 @@ export async function POST(request: NextRequest) {
         try {
           controller.close();
         } catch {
-          // The browser may already have canceled the stream after sending stop.
+   
         }
       }
     },
