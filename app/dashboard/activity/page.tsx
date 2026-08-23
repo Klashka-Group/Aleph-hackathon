@@ -15,7 +15,7 @@ export default async function ActivityPage() {
   const events = await getRecentEvents(agent.id, 200);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
       <Card size="sm">
         <CardHeader>
           <CardTitle className="text-base">Overview</CardTitle>
@@ -25,11 +25,11 @@ export default async function ActivityPage() {
         </CardContent>
       </Card>
 
-      <Card size="sm">
+      <Card size="sm" className="min-h-0 flex-1">
         <CardHeader>
           <CardTitle className="text-base">Activity feed</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="min-h-0 flex-1">
           <ActivityFeed events={events} />
         </CardContent>
       </Card>

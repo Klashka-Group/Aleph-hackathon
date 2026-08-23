@@ -42,7 +42,7 @@ export function ActivityFeed({ events }: { events: AgentEvent[] }) {
   }, [events, category]);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
       <Select value={category} onValueChange={(value) => value && setCategory(value)}>
         <SelectTrigger className="w-48">
           <SelectValue />
@@ -56,7 +56,7 @@ export function ActivityFeed({ events }: { events: AgentEvent[] }) {
         </SelectContent>
       </Select>
 
-      <ScrollArea className="h-[60vh]">
+      <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-3 pr-4">
           {filtered.length === 0 && <p className="text-sm text-muted-foreground">No events yet.</p>}
           {filtered.map((event) => (
