@@ -1,5 +1,6 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getPrimaryAgent } from "@/lib/dashboard-data";
+import { getAgentByOwner } from "@/lib/dashboard-data";
+import { getSessionAddress } from "@/lib/auth";
 import { listApprovals } from "@/lib/approvals";
 import { getUsdtBalance } from "@/lib/wallet";
 import { ApprovalCard } from "@/components/dashboard/approval-card";
@@ -7,7 +8,9 @@ import { ApprovalCard } from "@/components/dashboard/approval-card";
 export const dynamic = "force-dynamic";
 
 export default async function ApprovalsPage() {
-  const agent = await getPrimaryAgent();
+  const walletAddress = await getSessionAddress();
+  if (!walletAddress) return null;
+  const agent = await getAgentByOwner(walletAddress);
   if (!agent) return null;
 
   const [pending, decided, balance] = await Promise.all([

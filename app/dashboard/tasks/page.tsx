@@ -1,7 +1,10 @@
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getPrimaryAgent, getTasks } from "@/lib/dashboard-data";
-import { NewTaskForm } from "@/components/dashboard/new-task-form";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { getAgentByOwner, getTasks } from "@/lib/dashboard-data";
+import { getSessionAddress } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -13,42 +16,55 @@ const STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "
 };
 
 export default async function TasksPage() {
-  const agent = await getPrimaryAgent();
+  const walletAddress = await getSessionAddress();
+  if (!walletAddress) return null;
+  const agent = await getAgentByOwner(walletAddress);
   if (!agent) return null;
 
   const tasks = await getTasks(agent.id);
 
   return (
-    <div className="flex flex-col gap-6">
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Give the agent a new task</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <NewTaskForm agentId={agent.id} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Task history</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {tasks.length === 0 && <p className="text-sm text-muted-foreground">No tasks yet.</p>}
-          {tasks.map((task) => (
-            <div key={task.id} className="flex flex-col gap-1 rounded-md border p-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium">{task.title}</p>
-                <Badge variant={STATUS_VARIANT[task.status] ?? "outline"}>{task.status}</Badge>
-              </div>
-              {task.result && <p className="text-sm text-muted-foreground">{task.result}</p>}
-              <p className="text-xs text-muted-foreground">
-                {new Date(task.created_at).toLocaleString()}
-              </p>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-    </div>
+    <Card size="sm">
+      <CardHeader className="flex flex-row items-center justify-between">
+        <CardTitle className="text-base">Task history</CardTitle>
+        <Link href="/dashboard" className={buttonVariants({ size: "sm" })}>
+          Give it a task
+        </Link>
+      </CardHeader>
+      <CardContent>
+        {tasks.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No tasks yet — head to the Dashboard chat to give the agent something to do.
+          </p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Task</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Result</TableHead>
+                <TableHead>Created</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {tasks.map((task) => (
+                <TableRow key={task.id}>
+                  <TableCell className="max-w-xs truncate text-sm font-medium">{task.title}</TableCell>
+                  <TableCell>
+                    <Badge variant={STATUS_VARIANT[task.status] ?? "outline"}>{task.status}</Badge>
+                  </TableCell>
+                  <TableCell className="max-w-sm truncate text-xs text-muted-foreground">
+                    {task.result ?? "—"}
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {new Date(task.created_at).toLocaleString()}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
   );
 }

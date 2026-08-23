@@ -34,13 +34,16 @@ export async function decideApprovalAndResume(
 
   if (!result.taskId) return { ...result, resumeOutcome: null };
 
-  const resumeOutcome = await runTask(result.taskId, input.allowedOrigin, {
-    approvalId: result.approvalId,
-    decision: result.approvalStatus,
-    transactionStatus: result.transactionStatus,
-    transactionId: result.transactionId,
-    hash: result.hash,
-    failureReason: result.failureReason,
+  const resumeOutcome = await runTask(result.taskId, {
+    allowedOrigin: input.allowedOrigin,
+    resume: {
+      approvalId: result.approvalId,
+      decision: result.approvalStatus,
+      transactionStatus: result.transactionStatus,
+      transactionId: result.transactionId,
+      hash: result.hash,
+      failureReason: result.failureReason,
+    },
   });
   return { ...result, resumeOutcome };
 }

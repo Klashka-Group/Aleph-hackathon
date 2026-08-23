@@ -30,6 +30,16 @@ export function getClaudeClient(): Anthropic {
 }
 
 /**
+ * Uncached client using a caller-supplied key (a per-agent key from
+ * Settings, see lib/llm-client.ts's LlmOverride) instead of the process-wide
+ * ANTHROPIC_API_KEY. Deliberately not cached — different agents can supply
+ * different keys, and this app has no per-key cache invalidation.
+ */
+export function getClaudeClientWithKey(apiKey: string): Anthropic {
+  return new Anthropic({ apiKey });
+}
+
+/**
  * Minimal connectivity check used by the M0 setup checklist
  * ("Client initialization code tested — can call Claude API successfully").
  * Not part of the agent runtime itself.

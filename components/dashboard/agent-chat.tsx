@@ -1,0 +1,513 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { Bot, Send, User } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
+import type { AgentStatus, Task } from "@/lib/types";
+
+const QUICK_ACTIONS = [
+  { label: "Ver mi balance", title: "What is my current USD₮ wallet balance?" },
+  {
+    label: "Enviar pago de prueba",
+    title: "Send 0.01 USD₮ to 0x000000000000000000000000000000000000dEaD.",
+  },
+  {
+    label: "Pagar una API (x402)",
+    title:
+      "Find and pay for the data at /api/paid-data?scenario_id=small. Your task budget is $0.10.",
+  },
+];
+
+// Fed as the task title on every autonomous-mode round — the model decides
+// the concrete action itself (which tool, which API, whether to pay) rather
+// than a hardcoded script, so the loop stays "intelligent" instead of
+// mechanically repeating a fixed prompt. Every tool call still goes through
+// the same policy engine / guardrails as a human-typed message.
+const AUTONOMOUS_PROMPT =
+  "Autonomous mode: decide on your own the single most useful next action within your budget and policy — check your balance, discover and pay for a worthwhile x402 API, or make a payment if warranted. Take one concrete action using your tools, then briefly explain what you did and why.";
+
+const AUTONOMOUS_ROUND_DELAY_MS = 4000;
+
+interface StreamingTask {
+  id: string;
+  title: string;
+  text: string;
+  toolCalls: string[];
+  done: boolean;
+  error?: string;
+}
+
+interface AutonomousRound {
+  id: string;
+  index: number;
+  toolCalls: string[];
+  text: string;
+  done: boolean;
+  error?: string;
+}
+
+function Bubble({
+  align,
+  children,
+  tone = "default",
+}: {
+  align: "start" | "end";
+  children: React.ReactNode;
+  tone?: "default" | "destructive";
+}) {
+  const isUser = align === "end";
+  return (
+    <div className={cn("flex items-end gap-2", isUser ? "justify-end" : "justify-start")}>
+      {!isUser && (
+        <span className="mb-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+          <Bot className="size-3.5" />
+        </span>
+      )}
+      <div
+        className={cn(
+          "max-w-[80%] min-w-0 overflow-hidden rounded-2xl px-4 py-2 text-sm break-words whitespace-pre-wrap shadow-sm",
+          isUser
+            ? "rounded-br-sm bg-primary text-primary-foreground"
+            : cn("rounded-bl-sm", tone === "destructive" ? "bg-destructive/10 text-destructive" : "bg-card")
+        )}
+      >
+        {children}
+      </div>
+      {isUser && (
+        <span className="mb-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <User className="size-3.5" />
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ToolChips({ tools }: { tools: string[] }) {
+  if (tools.length === 0) return null;
+  return (
+    <div className="mb-1.5 flex flex-wrap gap-1">
+      {tools.map((tool, index) => (
+        <span
+          key={`${tool}-${index}`}
+          className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium tracking-wide text-primary uppercase"
+        >
+          {tool.replace(/_/g, " ")}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function TaskExchange({ task, agentStatus }: { task: Task; agentStatus: AgentStatus }) {
+  const isActive = task.status === "PENDING" || task.status === "RUNNING";
+  const awaitingApproval = isActive && agentStatus === "AWAITING_APPROVAL";
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Bubble align="end">{task.title}</Bubble>
+      <Bubble align="start" tone={task.status === "FAILED" ? "destructive" : "default"}>
+        {awaitingApproval ? (
+          "Necesito tu aprobación para continuar — revisá la pestaña Approvals."
+        ) : isActive ? (
+          <span className="flex items-center gap-2 text-muted-foreground">
+            <span className="size-2 animate-pulse rounded-full bg-primary" />
+            Trabajando…
+          </span>
+        ) : (
+          (task.result ?? (task.status === "COMPLETED" ? "Listo." : "Sin resultado."))
+        )}
+      </Bubble>
+    </div>
+  );
+}
+
+function StreamingExchange({ task }: { task: StreamingTask }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Bubble align="end">{task.title}</Bubble>
+      <Bubble align="start" tone={task.error ? "destructive" : "default"}>
+        <ToolChips tools={task.toolCalls} />
+        {task.error ? (
+          task.error
+        ) : task.text ? (
+          <span>
+            {task.text}
+            {!task.done && (
+              <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-current align-text-bottom" />
+            )}
+          </span>
+        ) : (
+          <span className="flex items-center gap-2 text-muted-foreground">
+            <span className="size-2 animate-pulse rounded-full bg-primary" />
+            Pensando…
+          </span>
+        )}
+      </Bubble>
+    </div>
+  );
+}
+
+function AutonomousRoundRow({ round }: { round: AutonomousRound }) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border bg-card p-3 text-sm">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-muted-foreground">Ronda #{round.index}</span>
+        {!round.done ? (
+          <span className="flex items-center gap-1.5 text-xs text-primary">
+            <span className="size-1.5 animate-pulse rounded-full bg-primary" />
+            En curso
+          </span>
+        ) : round.error ? (
+          <span className="text-xs text-destructive">Error</span>
+        ) : (
+          <span className="text-xs text-emerald-600">Listo</span>
+        )}
+      </div>
+      <ToolChips tools={round.toolCalls} />
+      <p className={cn("break-words whitespace-pre-wrap", round.error && "text-destructive")}>
+        {round.error ?? round.text ?? (!round.done ? "Pensando…" : "")}
+      </p>
+    </div>
+  );
+}
+
+function AutonomousOverlay({ log }: { log: AutonomousRound[] }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+  }, [log]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
+      <div className="flex shrink-0 items-center gap-2 text-sm font-medium text-primary">
+        <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        Ejecutando tareas de forma autónoma…
+      </div>
+      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+        {log.length === 0 && <p className="text-sm text-muted-foreground">Iniciando…</p>}
+        {log.map((round) => (
+          <AutonomousRoundRow key={round.id} round={round} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function AgentChat({
+  agentId,
+  tasks,
+  agentStatus,
+}: {
+  agentId: string;
+  tasks: Task[];
+  agentStatus: AgentStatus;
+}) {
+  const router = useRouter();
+  const [streaming, setStreaming] = useState<StreamingTask[]>([]);
+  const [pending, setPending] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [autonomous, setAutonomous] = useState(false);
+  const [autonomousLog, setAutonomousLog] = useState<AutonomousRound[]>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const autonomousRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const roundCounterRef = useRef(0);
+  const autonomousSessionIdRef = useRef<string | null>(null);
+
+  const serverTaskIds = new Set(tasks.map((task) => task.id));
+  const streamingById = new Map(streaming.map((task) => [task.id, task]));
+
+  // While a task is actively streaming, the background AutoRefresh poll can
+  // still pick up its (not-yet-finished) row from the DB — hide that
+  // server-rendered copy so only the live local bubble shows. Once the
+  // stream finishes, flip: drop the local bubble and show the DB copy
+  // (which by then has the same final result), so exactly one bubble ever
+  // renders per task id — otherwise both lists render the same key at once.
+  const ordered = [...tasks]
+    .reverse()
+    .slice(-10)
+    .filter((task) => {
+      const local = streamingById.get(task.id);
+      return !local || local.done;
+    });
+  const visibleStreaming = streaming.filter((task) => !(task.done && serverTaskIds.has(task.id)));
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+  }, [ordered.length, streaming]);
+
+  useEffect(() => {
+    return () => {
+      autonomousRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  async function submit(title: string) {
+    setFormError(null);
+    setPending(true);
+    const tempId = `pending-${Date.now()}`;
+    setStreaming((prev) => [...prev, { id: tempId, title, text: "", toolCalls: [], done: false }]);
+    let realId = tempId;
+
+    try {
+      const response = await fetch("/api/agent/task/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId, title }),
+      });
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error ?? "No se pudo iniciar la tarea.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line) as Record<string, unknown>;
+
+          if (event.type === "task_created" && typeof event.taskId === "string") {
+            realId = event.taskId;
+            setStreaming((prev) => prev.map((task) => (task.id === tempId ? { ...task, id: realId } : task)));
+          } else if (event.type === "text" && typeof event.text === "string") {
+            const delta = event.text;
+            setStreaming((prev) =>
+              prev.map((task) => (task.id === realId ? { ...task, text: task.text + delta } : task))
+            );
+          } else if (event.type === "tool_call_start" && typeof event.name === "string") {
+            const name = event.name;
+            setStreaming((prev) =>
+              prev.map((task) => (task.id === realId ? { ...task, toolCalls: [...task.toolCalls, name] } : task))
+            );
+          } else if (event.type === "done") {
+            const reason = typeof event.reason === "string" ? event.reason : undefined;
+            setStreaming((prev) =>
+              prev.map((task) =>
+                task.id === realId ? { ...task, done: true, error: event.outcome === "FAILED" ? reason : undefined } : task
+              )
+            );
+          }
+        }
+      }
+
+      router.refresh();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setStreaming((prev) => prev.map((task) => (task.id === realId ? { ...task, done: true, error: message } : task)));
+      setFormError(message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  /** Runs one autonomous round; returns whether the loop should continue. */
+  async function runAutonomousRound(): Promise<"CONTINUE" | "STOP"> {
+    roundCounterRef.current += 1;
+    const roundId = `auto-${Date.now()}-${roundCounterRef.current}`;
+    const index = roundCounterRef.current;
+    setAutonomousLog((prev) => [...prev, { id: roundId, index, toolCalls: [], text: "", done: false }]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const response = await fetch("/api/agent/task/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId, title: AUTONOMOUS_PROMPT, sessionId: autonomousSessionIdRef.current }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error ?? "No se pudo iniciar la ronda autónoma.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let outcome: string | undefined;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line) as Record<string, unknown>;
+
+          if (event.type === "text" && typeof event.text === "string") {
+            const delta = event.text;
+            setAutonomousLog((prev) => prev.map((r) => (r.id === roundId ? { ...r, text: r.text + delta } : r)));
+          } else if (event.type === "tool_call_start" && typeof event.name === "string") {
+            const name = event.name;
+            setAutonomousLog((prev) =>
+              prev.map((r) => (r.id === roundId ? { ...r, toolCalls: [...r.toolCalls, name] } : r))
+            );
+          } else if (event.type === "done") {
+            outcome = typeof event.outcome === "string" ? event.outcome : undefined;
+            const reason = typeof event.reason === "string" ? event.reason : undefined;
+            setAutonomousLog((prev) =>
+              prev.map((r) =>
+                r.id === roundId ? { ...r, done: true, error: outcome === "FAILED" ? reason : undefined } : r
+              )
+            );
+          }
+        }
+      }
+
+      router.refresh();
+      if (outcome === "AWAITING_APPROVAL") {
+        toast.info("Modo autónomo pausado: se necesita tu aprobación.");
+        return "STOP";
+      }
+      if (outcome === "FAILED") {
+        toast.error("Modo autónomo detenido: la última ronda falló.");
+        return "STOP";
+      }
+      return "CONTINUE";
+    } catch (err) {
+      if (controller.signal.aborted) return "STOP";
+      const message = err instanceof Error ? err.message : String(err);
+      setAutonomousLog((prev) => prev.map((r) => (r.id === roundId ? { ...r, done: true, error: message } : r)));
+      toast.error("Modo autónomo detenido por un error.");
+      return "STOP";
+    }
+  }
+
+  async function runAutonomousLoop() {
+    while (autonomousRef.current) {
+      const result = await runAutonomousRound();
+      if (result === "STOP") {
+        autonomousRef.current = false;
+        setAutonomous(false);
+        break;
+      }
+      if (!autonomousRef.current) break;
+      await new Promise((resolve) => setTimeout(resolve, AUTONOMOUS_ROUND_DELAY_MS));
+    }
+  }
+
+  function handleToggleAutonomous(checked: boolean) {
+    setAutonomous(checked);
+    autonomousRef.current = checked;
+    if (checked) {
+      setAutonomousLog([]);
+      roundCounterRef.current = 0;
+      autonomousSessionIdRef.current = crypto.randomUUID();
+      void runAutonomousLoop();
+    } else {
+      abortRef.current?.abort();
+      autonomousSessionIdRef.current = null;
+    }
+  }
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between border-b px-4 py-2">
+        <span className="flex items-center gap-2 text-sm font-medium">
+          <Bot className="size-4 text-primary" />
+          Agente
+        </span>
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          Modo autónomo
+          <Switch checked={autonomous} onCheckedChange={handleToggleAutonomous} />
+        </label>
+      </div>
+
+      {autonomous ? (
+        <AutonomousOverlay log={autonomousLog} />
+      ) : (
+        <>
+          <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+            {ordered.length === 0 && visibleStreaming.length === 0 && (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+                <Bot className="size-8 opacity-40" />
+                <p className="text-sm">Escribile una tarea al agente o probá un botón de abajo.</p>
+              </div>
+            )}
+            {ordered.map((task) => (
+              <TaskExchange key={task.id} task={task} agentStatus={agentStatus} />
+            ))}
+            {visibleStreaming.map((task) => (
+              <StreamingExchange key={task.id} task={task} />
+            ))}
+          </div>
+
+          {formError && (
+            <p className="shrink-0 border-t bg-destructive/10 px-4 py-2 text-xs text-destructive">{formError}</p>
+          )}
+
+          <div className="flex shrink-0 flex-wrap gap-2 border-t px-3 pt-3">
+            {QUICK_ACTIONS.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  if (!textareaRef.current) return;
+                  textareaRef.current.value = action.title;
+                  textareaRef.current.focus();
+                }}
+                className="rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/20 disabled:pointer-events-none disabled:opacity-50"
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+
+          <form
+            ref={formRef}
+            className="flex shrink-0 items-end gap-2 p-3 pt-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const value = textareaRef.current?.value.trim();
+              if (!value || pending) return;
+              textareaRef.current!.value = "";
+              void submit(value);
+            }}
+          >
+            <Textarea
+              ref={textareaRef}
+              placeholder="Pedile algo al agente… (probá un botón de arriba para ver la autonomía en acción)"
+              required
+              maxLength={500}
+              disabled={pending}
+              rows={1}
+              className="min-h-0 max-h-32 min-w-0 flex-1 resize-none rounded-full px-4 py-2"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  formRef.current?.requestSubmit();
+                }
+              }}
+            />
+            <Button type="submit" size="icon" disabled={pending} className="size-9 shrink-0 rounded-full">
+              <Send className="size-4" />
+            </Button>
+          </form>
+        </>
+      )}
+    </div>
+  );
+}

@@ -51,7 +51,7 @@ test("M0/M3 contract: system prompt preserves financial guardrails", () => {
   });
 
   assert.match(prompt, /daily budget is 0\.50 USD₮/i);
-  assert.match(prompt, /0\.10 USD₮ require human approval/i);
+  assert.match(prompt, /every payment you make.*always pauses for human approval/is);
   assert.match(prompt, /ALWAYS call check_policy before send_payment/);
   assert.match(prompt, /If check_policy returns REJECTED, do not attempt the payment/);
   assert.match(prompt, /REQUIRES_APPROVAL/);

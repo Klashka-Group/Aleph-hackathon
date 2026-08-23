@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase-client";
-import { createAgentCompletion } from "@/lib/llm-client";
+import { createAgentCompletionStream, type LlmOverride, type LlmProvider, type StreamDelta } from "@/lib/llm-client";
 import { AGENT_TOOLS } from "@/lib/agent-tools";
 import { buildSystemPrompt } from "@/lib/system-prompt";
 import {
@@ -10,6 +10,7 @@ import {
   type PendingX402Requirement,
 } from "@/lib/agent-tools-handlers";
 import { logAgentEvent, setAgentStatus } from "@/lib/agent-events";
+import { decryptSecret } from "@/lib/crypto";
 import type { AgentStatus } from "@/lib/types";
 
 const MAX_ITERATIONS = 50;
@@ -34,6 +35,20 @@ interface AgentRow {
   status: AgentStatus;
   daily_budget: string | number;
   approval_threshold: string | number;
+  llm_provider: LlmProvider | null;
+  llm_api_key_encrypted: string | null;
+}
+
+/** Decrypts this agent's Settings-configured LLM key, if any — falls back to the shared .env key when unset. */
+function resolveLlmOverride(agent: AgentRow): LlmOverride | undefined {
+  if (!agent.llm_provider || !agent.llm_api_key_encrypted) return undefined;
+  try {
+    return { provider: agent.llm_provider, apiKey: decryptSecret(agent.llm_api_key_encrypted) };
+  } catch {
+    // A misconfigured/rotated ENCRYPTION_KEY shouldn't hard-fail the task —
+    // just fall back to the server's own default provider/key.
+    return undefined;
+  }
 }
 
 async function logEvent(
@@ -54,10 +69,19 @@ export interface ApprovalResumeContext {
   failureReason?: string;
 }
 
+export interface RunAgentTaskOptions {
+  allowedOrigin?: string;
+  onDelta?: (delta: StreamDelta) => void;
+  priorMessages?: Anthropic.MessageParam[];
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void;
+  resume?: ApprovalResumeContext;
+}
+
 export interface AgentCheckpoint {
   version: 1;
   approvalId: string;
   transactionId: string;
+  allowedOrigin?: string;
   messages: Anthropic.MessageParam[];
   pendingX402: Array<[string, PendingX402Requirement]>;
 }
@@ -69,6 +93,7 @@ export function parseAgentCheckpoint(value: unknown): AgentCheckpoint | null {
     checkpoint.version !== 1 ||
     typeof checkpoint.approvalId !== "string" ||
     typeof checkpoint.transactionId !== "string" ||
+    (checkpoint.allowedOrigin !== undefined && typeof checkpoint.allowedOrigin !== "string") ||
     !Array.isArray(checkpoint.messages) ||
     !Array.isArray(checkpoint.pendingX402)
   ) {
@@ -110,8 +135,7 @@ async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETR
  */
 export async function runAgentTask(
   taskId: string,
-  allowedOrigin?: string,
-  resume?: ApprovalResumeContext
+  options: RunAgentTaskOptions = {}
 ): Promise<AgentLoopOutcome> {
   const supabase = getSupabaseClient();
   const { data: task, error: taskError } = await supabase
@@ -126,7 +150,7 @@ export async function runAgentTask(
 
   const { data: agent, error: agentError } = await supabase
     .from("agents")
-    .select("id, status, daily_budget, approval_threshold")
+    .select("id, status, daily_budget, approval_threshold, llm_provider, llm_api_key_encrypted")
     .eq("id", task.agent_id)
     .maybeSingle();
   if (agentError || !agent) return { outcome: "FAILED", reason: "Agent was not found." };
@@ -148,7 +172,13 @@ export async function runAgentTask(
   }
 
   try {
-    return await runLoop(supabase, task as TaskRow, agent as AgentRow, taskId, allowedOrigin, resume);
+    return await runLoop(
+      supabase,
+      task as TaskRow,
+      agent as AgentRow,
+      taskId,
+      options
+    );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     await supabase.from("tasks").update({ status: "FAILED", result: reason, checkpoint: null }).eq("id", taskId);
@@ -172,8 +202,7 @@ async function runLoop(
   task: TaskRow,
   agent: AgentRow,
   taskId: string,
-  allowedOrigin?: string,
-  resume?: ApprovalResumeContext
+  options: RunAgentTaskOptions
 ): Promise<AgentLoopOutcome> {
   const system = buildSystemPrompt({
     dailyBudget: String(agent.daily_budget),
@@ -181,18 +210,26 @@ async function runLoop(
   });
 
   const checkpoint = parseAgentCheckpoint(task.checkpoint);
-  if (resume && (!checkpoint || checkpoint.approvalId !== resume.approvalId)) {
+  if (options.resume && (!checkpoint || checkpoint.approvalId !== options.resume.approvalId)) {
     throw new Error("The approval checkpoint no longer matches this task.");
   }
+  if (!options.resume && checkpoint) {
+    throw new Error("Task is awaiting its recorded approval decision.");
+  }
 
+  // Approval resumes restore the exact paused conversation and x402 state.
+  // Autonomous rounds append their new title to the in-memory prior turns.
   const messages: Anthropic.MessageParam[] = checkpoint
     ? structuredClone(checkpoint.messages)
-    : [{ role: "user", content: task.title }];
-  const context = createExecutionContext(task.agent_id, taskId, allowedOrigin);
+    : options.priorMessages
+      ? [...options.priorMessages, { role: "user", content: task.title }]
+      : [{ role: "user", content: task.title }];
+  const context = createExecutionContext(task.agent_id, taskId, options.allowedOrigin ?? checkpoint?.allowedOrigin);
   if (checkpoint) context.pendingX402 = new Map(checkpoint.pendingX402);
+  const llmOverride = resolveLlmOverride(agent);
 
-  if (resume) {
-    const note = buildApprovalResumeNote(resume);
+  if (options.resume) {
+    const note = buildApprovalResumeNote(options.resume);
     const lastMessage = messages.at(-1);
     if (lastMessage?.role === "user" && Array.isArray(lastMessage.content)) {
       lastMessage.content = [...lastMessage.content, { type: "text", text: note }];
@@ -200,20 +237,24 @@ async function runLoop(
       messages.push({ role: "user", content: note });
     }
     await logEvent(task.agent_id, taskId, "task_resumed", {
-      approvalId: resume.approvalId,
-      transactionId: resume.transactionId,
-      decision: resume.decision,
-      transactionStatus: resume.transactionStatus,
+      approvalId: options.resume.approvalId,
+      transactionId: options.resume.transactionId,
+      decision: options.resume.decision,
+      transactionStatus: options.resume.transactionStatus,
     });
   }
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration += 1) {
     const response = await withRetry(() =>
-      createAgentCompletion({
-        system,
-        messages,
-        tools: AGENT_TOOLS,
-      })
+      createAgentCompletionStream(
+        {
+          system,
+          messages,
+          tools: AGENT_TOOLS,
+        },
+        options.onDelta ?? (() => {}),
+        llmOverride
+      )
     );
 
     messages.push({ role: "assistant", content: response.content });
@@ -238,6 +279,7 @@ async function runLoop(
         { agentId: task.agent_id, taskId, status: "IDLE", previousStatus: "RUNNING", reason: "task_completed" },
         supabase
       );
+      options.onMessagesFinal?.(messages);
       return { outcome: "COMPLETED", result: text };
     }
 
@@ -262,11 +304,13 @@ async function runLoop(
         version: 1,
         approvalId: halted.approvalId,
         transactionId: halted.transactionId,
+        allowedOrigin: context.allowedOrigin,
         messages,
         pendingX402: Array.from(context.pendingX402.entries()),
       };
       const { error } = await supabase.from("tasks").update({ checkpoint: agentCheckpoint }).eq("id", taskId);
       if (error) throw new Error(`Could not save approval checkpoint: ${error.message}`);
+      options.onMessagesFinal?.(messages);
       return { outcome: "AWAITING_APPROVAL", transactionId: halted.transactionId, approvalId: halted.approvalId };
     }
   }
@@ -280,6 +324,7 @@ async function runLoop(
     { agentId: task.agent_id, taskId, status: "IDLE", previousStatus: "RUNNING", reason: "max_iterations_reached" },
     supabase
   );
+  options.onMessagesFinal?.(messages);
   return { outcome: "MAX_ITERATIONS_REACHED" };
 }
 

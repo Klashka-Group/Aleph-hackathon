@@ -1,23 +1,38 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getPrimaryAgent, getRecentEvents } from "@/lib/dashboard-data";
+import { getAgentByOwner, getRecentEvents } from "@/lib/dashboard-data";
+import { getSessionAddress } from "@/lib/auth";
 import { ActivityFeed } from "@/components/dashboard/activity-feed";
+import { ActivityCharts } from "@/components/dashboard/activity-charts";
 
 export const dynamic = "force-dynamic";
 
 export default async function ActivityPage() {
-  const agent = await getPrimaryAgent();
+  const walletAddress = await getSessionAddress();
+  if (!walletAddress) return null;
+  const agent = await getAgentByOwner(walletAddress);
   if (!agent) return null;
 
-  const events = await getRecentEvents(agent.id, 100);
+  const events = await getRecentEvents(agent.id, 200);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Activity feed</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <ActivityFeed events={events} />
-      </CardContent>
-    </Card>
+    <div className="flex flex-col gap-4">
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle className="text-base">Overview</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ActivityCharts events={events} />
+        </CardContent>
+      </Card>
+
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle className="text-base">Activity feed</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ActivityFeed events={events} />
+        </CardContent>
+      </Card>
+    </div>
   );
 }

@@ -75,9 +75,9 @@ test("M6: approval decision resumes the same task with the immutable decision re
         hash: "0xabc",
         confirmedAt: "2026-08-22T10:00:00.000Z",
       }),
-      runTask: async (taskId, _origin, resume) => {
+      runTask: async (taskId, options) => {
         resumedTaskId = taskId;
-        resumeContext = resume;
+        resumeContext = options?.resume;
         return { outcome: "COMPLETED", result: "done" };
       },
     }
@@ -123,6 +123,7 @@ test("M6: checkpoints validate persisted tool state and resume notes prevent dup
     version: 1 as const,
     approvalId: APPROVAL_ID,
     transactionId: TRANSACTION_ID,
+    allowedOrigin: "http://localhost:3000",
     messages: [{ role: "user" as const, content: "task" }],
     pendingX402: [["https://example.com/data", {
       requirementId: "req-1",
@@ -196,17 +197,21 @@ test("M6: authenticated endpoints reject invalid input before database access", 
   });
 });
 
-test("M6: schema and route files contain the durable integration contract", async () => {
-  const [schema, migration, unifiedApprovalRoute, eventsRoute] = await Promise.all([
-    readFile(`${repositoryRoot}supabase/schema.sql`, "utf8"),
+test("M6: migration and routes contain the durable, owner-isolated integration contract", async () => {
+  const [migration, unifiedApprovalRoute, eventsRoute, streamRoute, dashboardActions] = await Promise.all([
     readFile(`${repositoryRoot}supabase/migrations/20260823010000_agent_integration.sql`, "utf8"),
     readFile(`${repositoryRoot}app/api/approvals/[id]/route.ts`, "utf8"),
     readFile(`${repositoryRoot}app/api/events/route.ts`, "utf8"),
+    readFile(`${repositoryRoot}app/api/agent/task/stream/route.ts`, "utf8"),
+    readFile(`${repositoryRoot}lib/dashboard-actions.ts`, "utf8"),
   ]);
-  assert.match(schema, /checkpoint jsonb/i);
   assert.match(migration, /add column if not exists checkpoint jsonb/i);
   assert.match(unifiedApprovalRoute, /handleApprovalDecisionRequest/);
   assert.match(eventsRoute, /listRecentEvents/);
+  assert.match(streamRoute, /getAgentByOwner\(sessionAddress\)/);
+  assert.match(streamRoute, /ownAgent\.id !== body\.agentId/);
+  assert.match(dashboardActions, /decideApprovalAndResume/);
+  assert.match(dashboardActions, /approval\.transaction\.agentId !== ownAgent\.id/);
 });
 
 async function withInternalKey(value: string | undefined, assertion: () => Promise<void>): Promise<void> {
