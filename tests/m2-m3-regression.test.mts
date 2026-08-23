@@ -226,19 +226,27 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
 
 test("M6: real x402 service parses HTTP 402 and replays the request exactly once after proof", async () => {
   const originalFetch = globalThis.fetch;
-  const databaseEnvironment = [
+  const testEnvironment = [
     "SUPABASE_URL",
     "SUPABASE_SECRET_KEY",
     "NEXT_PUBLIC_SUPABASE_URL",
     "SUPABASE_SERVICE_ROLE_KEY",
+    "USDT_CONTRACT_ADDRESS",
+    "USDT_DECIMALS",
+    "X402_NETWORK",
+    "CHAIN_ID",
   ] as const;
-  const previousEnvironment = new Map(databaseEnvironment.map((key) => [key, process.env[key]]));
+  const previousEnvironment = new Map(testEnvironment.map((key) => [key, process.env[key]]));
   const recipient = "0x000000000000000000000000000000000000dEaD";
-  const paidUrl = "https://paid.example.com/market";
+  const paidUrl = "http://localhost:3000/api/paid-data";
   const txHash = `0x${"b".repeat(64)}`;
   let requests = 0;
 
-  for (const key of databaseEnvironment) delete process.env[key];
+  for (const key of testEnvironment) delete process.env[key];
+  process.env.USDT_CONTRACT_ADDRESS = recipient;
+  process.env.USDT_DECIMALS = "6";
+  process.env.X402_NETWORK = "eip155:11155111";
+  process.env.CHAIN_ID = "11155111";
   globalThis.fetch = async (_input, init) => {
     requests += 1;
     const headers = new Headers(init?.headers);
@@ -256,6 +264,7 @@ test("M6: real x402 service parses HTTP 402 and replays the request exactly once
           amount: "30000",
           asset: recipient,
           payTo: recipient,
+          maxTimeoutSeconds: 60,
           extra: { decimals: 6, displayAmount: "0.03" },
         },
       ],
@@ -273,21 +282,23 @@ test("M6: real x402 service parses HTTP 402 and replays the request exactly once
     await resetDemoState();
     const first = await makeX402Request(
       { url: paidUrl, agentId: "agent-m6", taskId: "task-m6" },
-      "https://paid.example.com"
+      "http://localhost:3000"
     );
     assert.equal(first.status, 402);
     assert.equal(first.paymentRequired?.amount, "0.03");
-    assert.equal(first.paymentRequired?.recipient, recipient);
+    assert.equal(first.paymentRequired?.recipient, recipient.toLowerCase());
 
     registerDemoPayment({
       txHash,
       amount: "0.03",
       recipient,
       agentId: "agent-m6",
+      x402RequirementId: first.paymentRequired!.id,
     });
     const replay = await retryX402Payment({
       originalRequestId: first.paymentRequired!.id,
       paymentTxHash: txHash,
+      allowedOrigin: "http://localhost:3000",
     });
     assert.equal(replay.status, 200);
     assert.deepEqual(replay.data, { paid: true, data: { symbol: "BTC", trend: "up" } });

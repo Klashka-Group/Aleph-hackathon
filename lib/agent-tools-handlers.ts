@@ -180,7 +180,12 @@ async function handleCheckPolicy(
     decimals: USDT_DECIMALS,
     domain: action === "x402_payment" ? domain : undefined,
   });
-  const eventType = policy.decision === "REJECTED" ? "policy_rejected" : "policy_requires_approval";
+  const eventType =
+    policy.decision === "APPROVED"
+      ? "policy_approved"
+      : policy.decision === "REJECTED"
+        ? "policy_rejected"
+        : "policy_requires_approval";
   await logEvent(context.agentId, context.taskId, eventType, {
     action,
     amount,
