@@ -4,7 +4,13 @@ import { getSupabaseClient } from "@/lib/supabase-client";
 import { createAgentCompletion } from "@/lib/llm-client";
 import { AGENT_TOOLS } from "@/lib/agent-tools";
 import { buildSystemPrompt } from "@/lib/system-prompt";
-import { createExecutionContext, dispatchToolCall } from "@/lib/agent-tools-handlers";
+import {
+  createExecutionContext,
+  dispatchToolCall,
+  type PendingX402Requirement,
+} from "@/lib/agent-tools-handlers";
+import { logAgentEvent, setAgentStatus } from "@/lib/agent-events";
+import type { AgentStatus } from "@/lib/types";
 
 const MAX_ITERATIONS = 50;
 const MAX_LLM_RETRIES = 3;
@@ -20,10 +26,12 @@ interface TaskRow {
   agent_id: string;
   title: string;
   status: string;
+  checkpoint: unknown;
 }
 
 interface AgentRow {
   id: string;
+  status: AgentStatus;
   daily_budget: string | number;
   approval_threshold: string | number;
 }
@@ -34,13 +42,39 @@ async function logEvent(
   eventType: string,
   details: Record<string, unknown>
 ): Promise<void> {
-  const { error } = await getSupabaseClient().from("events").insert({
-    agent_id: agentId,
-    task_id: taskId,
-    event_type: eventType,
-    details,
-  });
-  if (error) throw new Error(`Could not write agent event: ${error.message}`);
+  await logAgentEvent({ agentId, taskId, eventType, details });
+}
+
+export interface ApprovalResumeContext {
+  approvalId: string;
+  decision: "APPROVED" | "REJECTED";
+  transactionStatus: "SUCCESS" | "FAILED";
+  transactionId: string;
+  hash?: string;
+  failureReason?: string;
+}
+
+export interface AgentCheckpoint {
+  version: 1;
+  approvalId: string;
+  transactionId: string;
+  messages: Anthropic.MessageParam[];
+  pendingX402: Array<[string, PendingX402Requirement]>;
+}
+
+export function parseAgentCheckpoint(value: unknown): AgentCheckpoint | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const checkpoint = value as Partial<AgentCheckpoint>;
+  if (
+    checkpoint.version !== 1 ||
+    typeof checkpoint.approvalId !== "string" ||
+    typeof checkpoint.transactionId !== "string" ||
+    !Array.isArray(checkpoint.messages) ||
+    !Array.isArray(checkpoint.pendingX402)
+  ) {
+    return null;
+  }
+  return checkpoint as AgentCheckpoint;
 }
 
 async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETRIES): Promise<T> {
@@ -74,11 +108,15 @@ async function withRetry<T>(operation: () => Promise<T>, attempts = MAX_LLM_RETR
  * LLM API error — reliably marks the task FAILED / agent ERROR instead of
  * leaving a task stuck RUNNING forever with no audit trail.
  */
-export async function runAgentTask(taskId: string, allowedOrigin?: string): Promise<AgentLoopOutcome> {
+export async function runAgentTask(
+  taskId: string,
+  allowedOrigin?: string,
+  resume?: ApprovalResumeContext
+): Promise<AgentLoopOutcome> {
   const supabase = getSupabaseClient();
   const { data: task, error: taskError } = await supabase
     .from("tasks")
-    .select("id, agent_id, title, status")
+    .select("id, agent_id, title, status, checkpoint")
     .eq("id", taskId)
     .maybeSingle();
   if (taskError || !task) return { outcome: "FAILED", reason: "Task was not found." };
@@ -88,23 +126,43 @@ export async function runAgentTask(taskId: string, allowedOrigin?: string): Prom
 
   const { data: agent, error: agentError } = await supabase
     .from("agents")
-    .select("id, daily_budget, approval_threshold")
+    .select("id, status, daily_budget, approval_threshold")
     .eq("id", task.agent_id)
     .maybeSingle();
   if (agentError || !agent) return { outcome: "FAILED", reason: "Agent was not found." };
 
   if (task.status === "PENDING") {
-    await supabase.from("tasks").update({ status: "RUNNING" }).eq("id", taskId);
+    const { error } = await supabase.from("tasks").update({ status: "RUNNING" }).eq("id", taskId);
+    if (error) return { outcome: "FAILED", reason: `Could not start task: ${error.message}` };
+    await setAgentStatus(
+      {
+        agentId: task.agent_id,
+        taskId,
+        status: "RUNNING",
+        previousStatus: (agent as AgentRow).status,
+        reason: "task_started",
+      },
+      supabase
+    );
     await logEvent(task.agent_id, taskId, "task_started", { title: task.title });
   }
 
   try {
-    return await runLoop(supabase, task as TaskRow, agent as AgentRow, taskId, allowedOrigin);
+    return await runLoop(supabase, task as TaskRow, agent as AgentRow, taskId, allowedOrigin, resume);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    await supabase.from("tasks").update({ status: "FAILED", result: reason }).eq("id", taskId);
+    await supabase.from("tasks").update({ status: "FAILED", result: reason, checkpoint: null }).eq("id", taskId);
     await logEvent(task.agent_id, taskId, "task_failed", { reason }).catch(() => undefined);
-    await supabase.from("agents").update({ status: "ERROR" }).eq("id", task.agent_id);
+    await setAgentStatus(
+      {
+        agentId: task.agent_id,
+        taskId,
+        status: "ERROR",
+        previousStatus: "RUNNING",
+        reason: "task_failed",
+      },
+      supabase
+    ).catch(() => undefined);
     return { outcome: "FAILED", reason };
   }
 }
@@ -114,15 +172,40 @@ async function runLoop(
   task: TaskRow,
   agent: AgentRow,
   taskId: string,
-  allowedOrigin?: string
+  allowedOrigin?: string,
+  resume?: ApprovalResumeContext
 ): Promise<AgentLoopOutcome> {
   const system = buildSystemPrompt({
     dailyBudget: String(agent.daily_budget),
     approvalThreshold: String(agent.approval_threshold),
   });
 
-  const messages: Anthropic.MessageParam[] = [{ role: "user", content: task.title }];
+  const checkpoint = parseAgentCheckpoint(task.checkpoint);
+  if (resume && (!checkpoint || checkpoint.approvalId !== resume.approvalId)) {
+    throw new Error("The approval checkpoint no longer matches this task.");
+  }
+
+  const messages: Anthropic.MessageParam[] = checkpoint
+    ? structuredClone(checkpoint.messages)
+    : [{ role: "user", content: task.title }];
   const context = createExecutionContext(task.agent_id, taskId, allowedOrigin);
+  if (checkpoint) context.pendingX402 = new Map(checkpoint.pendingX402);
+
+  if (resume) {
+    const note = buildApprovalResumeNote(resume);
+    const lastMessage = messages.at(-1);
+    if (lastMessage?.role === "user" && Array.isArray(lastMessage.content)) {
+      lastMessage.content = [...lastMessage.content, { type: "text", text: note }];
+    } else {
+      messages.push({ role: "user", content: note });
+    }
+    await logEvent(task.agent_id, taskId, "task_resumed", {
+      approvalId: resume.approvalId,
+      transactionId: resume.transactionId,
+      decision: resume.decision,
+      transactionStatus: resume.transactionStatus,
+    });
+  }
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration += 1) {
     const response = await withRetry(() =>
@@ -148,10 +231,13 @@ async function runLoop(
         .join("\n");
       await supabase
         .from("tasks")
-        .update({ status: "COMPLETED", completed_at: new Date().toISOString(), result: text })
+        .update({ status: "COMPLETED", completed_at: new Date().toISOString(), result: text, checkpoint: null })
         .eq("id", taskId);
       await logEvent(task.agent_id, taskId, "task_completed", { result: text });
-      await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+      await setAgentStatus(
+        { agentId: task.agent_id, taskId, status: "IDLE", previousStatus: "RUNNING", reason: "task_completed" },
+        supabase
+      );
       return { outcome: "COMPLETED", result: text };
     }
 
@@ -172,15 +258,37 @@ async function runLoop(
     messages.push({ role: "user", content: toolResults });
 
     if (halted) {
+      const agentCheckpoint: AgentCheckpoint = {
+        version: 1,
+        approvalId: halted.approvalId,
+        transactionId: halted.transactionId,
+        messages,
+        pendingX402: Array.from(context.pendingX402.entries()),
+      };
+      const { error } = await supabase.from("tasks").update({ checkpoint: agentCheckpoint }).eq("id", taskId);
+      if (error) throw new Error(`Could not save approval checkpoint: ${error.message}`);
       return { outcome: "AWAITING_APPROVAL", transactionId: halted.transactionId, approvalId: halted.approvalId };
     }
   }
 
   await supabase
     .from("tasks")
-    .update({ status: "FAILED", result: "Reached maximum tool-call iterations (50) without completing." })
+    .update({ status: "FAILED", result: "Reached maximum tool-call iterations (50) without completing.", checkpoint: null })
     .eq("id", taskId);
   await logEvent(task.agent_id, taskId, "task_failed", { reason: "max_iterations_reached" });
-  await supabase.from("agents").update({ status: "IDLE" }).eq("id", task.agent_id);
+  await setAgentStatus(
+    { agentId: task.agent_id, taskId, status: "IDLE", previousStatus: "RUNNING", reason: "max_iterations_reached" },
+    supabase
+  );
   return { outcome: "MAX_ITERATIONS_REACHED" };
+}
+
+export function buildApprovalResumeNote(resume: ApprovalResumeContext): string {
+  if (resume.decision === "REJECTED") {
+    return `Human approval ${resume.approvalId} was REJECTED. Do not retry transaction ${resume.transactionId} or submit the same payment again. Continue the original task without that payment, or explain why it cannot be completed.`;
+  }
+  if (resume.transactionStatus === "SUCCESS") {
+    return `Human approval ${resume.approvalId} was APPROVED and transaction ${resume.transactionId} succeeded${resume.hash ? ` with hash ${resume.hash}` : ""}. Do not submit that payment again. Continue the original task; for an x402 request, retry the same make_http_request so the saved payment proof can unlock it.`;
+  }
+  return `Human approval ${resume.approvalId} was APPROVED, but transaction ${resume.transactionId} FAILED${resume.failureReason ? `: ${resume.failureReason}` : "."} Do not submit the same payment again. Continue safely or explain why the original task cannot be completed.`;
 }

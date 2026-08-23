@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { z } from "zod";
 import { runAgentTask } from "@/lib/agent";
 import { getSupabaseClient } from "@/lib/supabase-client";
@@ -10,7 +10,7 @@ export const maxDuration = 300;
 const bodySchema = z.object({
   agentId: z.uuid(),
   title: z.string().trim().min(1).max(500),
-});
+}).strict();
 
 /**
  * POST /api/agent/task — creates a task and synchronously runs it to
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
     return noStoreJson({ taskId: task.id, outcome }, { status: 201 });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: "Invalid task request.", issues: error.issues }, { status: 400 });
+      return noStoreJson({ error: "Invalid task request.", issues: error.issues }, { status: 400 });
     }
     return noStoreJson({ error: "Unable to run task." }, { status: 500 });
   }

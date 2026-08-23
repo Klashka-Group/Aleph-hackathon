@@ -324,11 +324,13 @@ GET  /api/guardrails?agentId=<uuid>             # current guardrails + today's s
 PATCH /api/guardrails?agentId=<uuid>            # partial guardrail update
 
 GET  /api/approvals?agentId=&status=            # list approvals (default status=PENDING)
-POST /api/approvals/[id]/approve                # approve; executes the WDK transfer
-POST /api/approvals/[id]/reject                 # reject; no on-chain call is made
+POST /api/approvals/[id]                        # approve/reject and resume the paused task
+POST /api/approvals/[id]/approve                # backward-compatible approval alias
+POST /api/approvals/[id]/reject                 # backward-compatible rejection alias
 
 POST /api/agent/task                            # create + synchronously run a task to completion/pause/failure
 GET  /api/agent/status?agentId=<uuid>           # agent state, latest task, pending approvals, recent activity
+GET  /api/events?agentId=<uuid>&after=<ISO>     # recent events or incremental polling updates
 
 POST /api/x402-request                          # discovers and stores an upstream 402
 POST /api/x402-retry                            # verifies payment and replays once
@@ -372,9 +374,10 @@ via `lib/agent-tools-handlers.ts` to the real wallet/policy/x402 modules.
 - `send_payment` calls `sendUsdtPayment` — on `AWAITING_APPROVAL` it does not
   fail the task; it stops the loop cleanly (the agent's status was already
   flipped by `lib/wallet.ts`) and returns `{outcome:"AWAITING_APPROVAL", ...}`.
-  A later call to `/api/agent/task` after the approval is decided starts a
-  fresh loop for a new task — there is no automatic mid-conversation resume
-  in this MVP (out of scope; see M6).
+  The loop persists its messages and pending x402 requirements in the task's
+  JSON checkpoint. `POST /api/approvals/[id]` records the immutable human
+  decision, executes an approved transfer, restores that checkpoint, and
+  resumes the same task without submitting the payment a second time.
 - `make_http_request` **transparently retries** a paid x402 request: it
   tracks pending unpaid requirements per URL in-memory for the task's
   lifetime, and when the model calls it again for the same URL, checks

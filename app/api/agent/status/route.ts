@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
       listApprovals({ agentId, status: "PENDING" }),
       supabase
         .from("events")
-        .select("id, event_type, details, timestamp")
+        .select("id, agent_id, task_id, event_type, details, timestamp")
         .eq("agent_id", agentId)
         .order("timestamp", { ascending: false })
         .limit(20),

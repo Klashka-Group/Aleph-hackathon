@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createAgent } from "@/lib/dashboard-data";
 import { runAgentTask } from "@/lib/agent";
-import { ApprovalAlreadyDecidedError, ApprovalNotFoundError, decideApproval } from "@/lib/approvals";
+import { ApprovalAlreadyDecidedError, ApprovalNotFoundError } from "@/lib/approvals";
+import { decideApprovalAndResume } from "@/lib/approval-workflow";
 import { updateGuardrails } from "@/lib/guardrails";
 import { getSupabaseClient } from "@/lib/supabase-client";
 
@@ -99,7 +100,7 @@ export async function decideApprovalAction(
   if (decision !== "APPROVED" && decision !== "REJECTED") return { ok: false, error: "Invalid decision." };
 
   try {
-    const result = await decideApproval({ approvalId, decision, approvedBy, memo });
+    const result = await decideApprovalAndResume({ approvalId, decision, approvedBy, memo });
     revalidatePath("/dashboard", "layout");
     if (result.transactionStatus === "FAILED" && result.failureReason) {
       return { ok: false, error: `Approved, but execution failed: ${result.failureReason}` };

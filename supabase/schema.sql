@@ -30,7 +30,8 @@ create table if not exists tasks (
     check (status in ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
   created_at timestamptz not null default now(),
   completed_at timestamptz,
-  result text
+  result text,
+  checkpoint jsonb
 );
 
 -- ---------------------------------------------------------------------------

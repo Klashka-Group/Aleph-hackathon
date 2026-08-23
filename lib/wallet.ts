@@ -8,6 +8,7 @@ import {
 import type { AgentEvent, Transaction } from "@/lib/types";
 import { evaluatePaymentPolicy } from "@/lib/payment-policy";
 import { getDailySpending } from "@/lib/guardrails";
+import { setAgentStatus } from "@/lib/agent-events";
 
 const BALANCE_CACHE_TTL_MS = 7_500;
 const USDT_DECIMALS = Number(process.env.USDT_DECIMALS ?? "6");
@@ -307,11 +308,16 @@ export async function sendUsdtPayment(input: SendUsdtPaymentInput): Promise<Send
       if (approvalError || !approval) {
         throw new Error(`Could not create approval request: ${approvalError?.message ?? "no record returned"}`);
       }
-      const { error: agentStatusError } = await supabase
-        .from("agents")
-        .update({ status: "AWAITING_APPROVAL" })
-        .eq("id", input.agentId);
-      if (agentStatusError) throw new Error(`Could not update agent status: ${agentStatusError.message}`);
+      await setAgentStatus(
+        {
+          agentId: input.agentId,
+          taskId: input.taskId,
+          status: "AWAITING_APPROVAL",
+          previousStatus: "RUNNING",
+          reason: "approval_requested",
+        },
+        supabase
+      );
       await logEvent(input.agentId, "approval_requested", {
         transactionId: pending.id,
         approvalId: approval.id,
