@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { runAgentTask } from "@/lib/agent";
+import { API_KEY_INPUT_ERROR, containsApiKey } from "@/lib/api-key-detector";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { enforceRateLimit, noStoreJson, readJsonObject, requireInternalApiKey, requireSameOrigin } from "@/lib/security";
 
@@ -26,6 +27,9 @@ export async function POST(request: NextRequest) {
   if (securityError) return securityError;
   try {
     const body = bodySchema.parse(await readJsonObject(request));
+    if (containsApiKey(body.title)) {
+      return noStoreJson({ error: API_KEY_INPUT_ERROR }, { status: 400 });
+    }
     const supabase = getSupabaseClient();
     const { data: task, error } = await supabase
       .from("tasks")

@@ -7,6 +7,7 @@ import { getSessionAddress } from "@/lib/auth";
 import { updateGuardrails } from "@/lib/guardrails";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import type { LlmProvider } from "@/lib/llm-client";
+import { detectApiKey } from "@/lib/api-key-detector";
 
 export interface ActionResult {
   ok: boolean;
@@ -166,6 +167,16 @@ export async function updateLlmSettingsAction(_prev: ActionResult, formData: For
 
   const useDefault = formData.get("useDefault") === "on";
   const apiKeyInput = String(formData.get("apiKey") ?? "").trim();
+
+  if (!useDefault && apiKeyInput) {
+    const detection = detectApiKey(apiKeyInput);
+    if (!detection.isLikelyApiKey) {
+      return { ok: false, error: "No reconocí el formato de esa API key. Pegá la clave sin el nombre de la variable." };
+    }
+    if (detection.provider !== provider) {
+      return { ok: false, error: "La API key parece pertenecer a otro proveedor. Revisá el proveedor seleccionado." };
+    }
+  }
 
   try {
     if (useDefault) {

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { runAgentTask } from "@/lib/agent";
+import { API_KEY_INPUT_ERROR, containsApiKey } from "@/lib/api-key-detector";
 import { getSessionAddress } from "@/lib/auth";
 import {
   clearSessionTask,
@@ -45,6 +46,10 @@ export async function POST(request: NextRequest) {
     body = bodySchema.parse(await readJsonObject(request));
   } catch (error) {
     return noStoreJson({ error: error instanceof Error ? error.message : "Invalid request body." }, { status: 400 });
+  }
+
+  if (containsApiKey(body.title)) {
+    return noStoreJson({ error: API_KEY_INPUT_ERROR }, { status: 400 });
   }
 
   const ownAgent = await getAgentByOwner(sessionAddress);

@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { updateLlmSettingsAction, type ActionResult } from "@/lib/dashboard-actions";
 import type { LlmSettings } from "@/lib/dashboard-data";
 import type { LlmProvider } from "@/lib/llm-client";
+import { detectApiKey } from "@/lib/api-key-detector";
 
 const INITIAL_STATE: ActionResult = { ok: true };
 
@@ -23,7 +24,9 @@ export function LlmSettingsForm({ settings }: { settings: LlmSettings }) {
   const [state, formAction, pending] = useActionState(updateLlmSettingsAction, INITIAL_STATE);
   const [provider, setProvider] = useState<LlmProvider>(settings.provider ?? "anthropic");
   const [useDefault, setUseDefault] = useState(!settings.maskedKey);
+  const [apiKey, setApiKey] = useState("");
   const wasPending = useRef(false);
+  const detection = detectApiKey(apiKey);
 
   useEffect(() => {
     if (wasPending.current && !pending && state.ok) {
@@ -75,8 +78,17 @@ export function LlmSettingsForm({ settings }: { settings: LlmSettings }) {
             name="apiKey"
             type="password"
             autoComplete="off"
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
             placeholder={settings.maskedKey ? "Leave blank to keep the current key" : "Paste your API key"}
           />
+          {apiKey && (
+            <p className={detection.isLikelyApiKey ? "text-xs text-emerald-600" : "text-xs text-destructive"}>
+              {detection.isLikelyApiKey
+                ? `Clave detectada para ${detection.provider === "anthropic" ? "Anthropic" : detection.provider === "groq" ? "Groq" : "OpenAI"}.`
+                : "No se reconoce una API key válida. Pegá la clave sin el nombre de la variable."}
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             Stored encrypted (AES-256-GCM) — never shown again after saving, only masked like{" "}
             {settings.maskedKey ?? "••••ab12"}.

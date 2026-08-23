@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/milestone-regression.test.mts tests/x402-parser.test.mts tests/m2-m3-regression.test.mts tests/llm-client.test.mts",
+    "test": "tsx --test tests/milestone-regression.test.mts tests/x402-parser.test.mts tests/m2-m3-regression.test.mts tests/llm-client.test.mts tests/api-key-detector.test.mts",
     "wallet:create": "wdk wallet create --name agentpay-test --words 24",
     "wallet:unlock": "wdk wallet unlock --name agentpay-test --ttl 0",
     "wallet:address": "wdk get address --network sepolia --wallet agentpay-test --json",

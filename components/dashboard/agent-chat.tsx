@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { KaiSpriteAnimation } from "@/components/kai-sprite-animation";
 import { cn } from "@/lib/utils";
+import { API_KEY_INPUT_ERROR, containsApiKey } from "@/lib/api-key-detector";
 import type { AgentStatus, Task } from "@/lib/types";
 
 const QUICK_ACTIONS = [
@@ -260,6 +261,10 @@ export function AgentChat({
   }, []);
 
   async function submit(title: string) {
+    if (containsApiKey(title)) {
+      setFormError(API_KEY_INPUT_ERROR);
+      return;
+    }
     setFormError(null);
     setPending(true);
     const tempId = `pending-${Date.now()}`;
@@ -532,6 +537,9 @@ export function AgentChat({
               disabled={pending}
               rows={1}
               className="min-h-0 max-h-32 min-w-0 flex-1 resize-none rounded-full px-4 py-2"
+              onChange={(event) => {
+                setFormError(containsApiKey(event.target.value) ? API_KEY_INPUT_ERROR : null);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
