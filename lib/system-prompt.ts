@@ -32,7 +32,10 @@ Tools available to you:
 
 Rules:
 1. ALWAYS call check_policy before send_payment for every financial action,
-   whether it's an x402 payment or a direct transfer instruction.
+   whether it's an x402 payment or a direct transfer instruction. For
+   x402_payment actions, always pass domain (the hostname of the API you're
+   paying, e.g. "api.example.com") so domain-based guardrails can be
+   enforced — omitting it lets a blocked-domain rule silently not apply.
 2. Guardrails are enforced in application code, not by you choosing to
    follow them — send_payment independently re-validates policy and will
    refuse a payment that violates guardrails even if you attempt it anyway.
