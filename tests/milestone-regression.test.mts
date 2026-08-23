@@ -17,6 +17,12 @@ const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
 test("M0: agent tool contracts remain complete and unique", () => {
   const expectedNames = [
+    "get_crypto_price",
+    "get_testnet_balance",
+    "get_testnet_portfolio",
+    "buy_crypto_testnet",
+    "sell_crypto_testnet",
+    "get_testnet_orders",
     "get_wallet_balance",
     "check_policy",
     "send_payment",
