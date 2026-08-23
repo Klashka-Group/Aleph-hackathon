@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript types for AgentPay.
+ * Shared TypeScript types for KAI.
  * Mirrors the schema defined in supabase/schema.sql.
  */
 
@@ -10,7 +10,9 @@ export type AgentStatus =
   | "AWAITING_APPROVAL"
   | "ERROR";
 
-export type TaskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+export type TaskOrigin = "MANUAL_CHAT" | "AUTONOMOUS" | "API";
+
+export type TaskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "STOPPED";
 
 export type TransactionType =
   | "x402_payment"
@@ -51,7 +53,15 @@ export type EventType =
   // approval
   | "approval_requested"
   | "approval_granted"
-  | "approval_denied";
+  | "approval_denied"
+  // stop-loss / take-profit position watches
+  | "position_watch_created"
+  | "position_watch_triggered"
+  | "position_watch_closed"
+  | "position_watch_cancelled"
+  | "position_watch_error"
+  // trading preferences
+  | "trading_preferences_saved";
 
 export interface Agent {
   id: string;
@@ -60,6 +70,10 @@ export interface Agent {
   wallet_address: string | null;
   daily_budget: string;
   approval_threshold: string;
+  default_stop_loss_pct: string | null;
+  default_take_profit_pct: string | null;
+  preferred_trading_symbols: string[];
+  trading_notes: string | null;
   created_at: string;
 }
 
@@ -68,6 +82,7 @@ export interface Task {
   agent_id: string;
   title: string;
   status: TaskStatus;
+  origin: TaskOrigin;
   created_at: string;
   completed_at: string | null;
   result: string | null;

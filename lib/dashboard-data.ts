@@ -35,7 +35,9 @@ export interface LlmSettings {
 export async function getAgentByOwner(ownerAddress: string): Promise<Agent | null> {
   const { data, error } = await getSupabaseClient()
     .from("agents")
-    .select("id, name, status, wallet_address, daily_budget, approval_threshold, created_at")
+    .select(
+      "id, name, status, wallet_address, daily_budget, approval_threshold, default_stop_loss_pct, default_take_profit_pct, preferred_trading_symbols, trading_notes, created_at"
+    )
     .eq("owner_address", ownerAddress.toLowerCase())
     .maybeSingle();
   if (error) throw new Error(`Could not load agent: ${error.message}`);
@@ -45,7 +47,9 @@ export async function getAgentByOwner(ownerAddress: string): Promise<Agent | nul
 export async function getAgentById(agentId: string): Promise<Agent | null> {
   const { data, error } = await getSupabaseClient()
     .from("agents")
-    .select("id, name, status, wallet_address, daily_budget, approval_threshold, created_at")
+    .select(
+      "id, name, status, wallet_address, daily_budget, approval_threshold, default_stop_loss_pct, default_take_profit_pct, preferred_trading_symbols, trading_notes, created_at"
+    )
     .eq("id", agentId)
     .maybeSingle();
   if (error) throw new Error(`Could not load agent: ${error.message}`);
@@ -67,7 +71,9 @@ export async function createAgent(input: {
       approval_threshold: input.approvalThreshold,
       owner_address: input.ownerAddress.toLowerCase(),
     })
-    .select("id, name, status, wallet_address, daily_budget, approval_threshold, created_at")
+    .select(
+      "id, name, status, wallet_address, daily_budget, approval_threshold, default_stop_loss_pct, default_take_profit_pct, preferred_trading_symbols, trading_notes, created_at"
+    )
     .single();
   if (error || !data) throw new Error(`Could not create agent: ${error?.message ?? "no record returned"}`);
   return data as Agent;
@@ -76,7 +82,7 @@ export async function createAgent(input: {
 export async function getTasks(agentId: string, limit = 50): Promise<Task[]> {
   const { data, error } = await getSupabaseClient()
     .from("tasks")
-    .select("id, agent_id, title, status, created_at, completed_at, result")
+    .select("id, agent_id, title, status, origin, created_at, completed_at, result")
     .eq("agent_id", agentId)
     .order("created_at", { ascending: false })
     .limit(limit);
@@ -87,7 +93,7 @@ export async function getTasks(agentId: string, limit = 50): Promise<Task[]> {
 export async function getTask(taskId: string): Promise<Task | null> {
   const { data, error } = await getSupabaseClient()
     .from("tasks")
-    .select("id, agent_id, title, status, created_at, completed_at, result")
+    .select("id, agent_id, title, status, origin, created_at, completed_at, result")
     .eq("id", taskId)
     .maybeSingle();
   if (error) throw new Error(`Could not load task: ${error.message}`);
@@ -123,6 +129,38 @@ export async function updateLlmSettings(
     })
     .eq("id", agentId);
   if (error) throw new Error(`Could not save LLM settings: ${error.message}`);
+}
+
+/**
+ * Stores this agent's default stop-loss/take-profit percentages, and
+ * optionally its free-form trading notes (preferred symbols, risk
+ * tolerance, anything else important the user told KAI in chat — see the
+ * save_trading_preferences tool in lib/agent-tools-handlers.ts). These are
+ * included in the system prompt (see lib/system-prompt.ts) so the agent
+ * applies them automatically after a Testnet BUY unless the user's own
+ * instruction specifies different thresholds for that trade. Pass null to
+ * clear a field, or omit it (undefined) to leave it unchanged — the Settings
+ * form always passes both stop-loss/take-profit explicitly, while the
+ * save_trading_preferences tool only passes whichever fields the user
+ * actually answered.
+ */
+export async function updateTradingDefaults(
+  agentId: string,
+  input: {
+    defaultStopLossPct?: string | null;
+    defaultTakeProfitPct?: string | null;
+    preferredTradingSymbols?: string[];
+    tradingNotes?: string | null;
+  }
+): Promise<void> {
+  const update: Record<string, string | string[] | null> = {};
+  if (input.defaultStopLossPct !== undefined) update.default_stop_loss_pct = input.defaultStopLossPct;
+  if (input.defaultTakeProfitPct !== undefined) update.default_take_profit_pct = input.defaultTakeProfitPct;
+  if (input.preferredTradingSymbols !== undefined) update.preferred_trading_symbols = input.preferredTradingSymbols;
+  if (input.tradingNotes !== undefined) update.trading_notes = input.tradingNotes;
+  if (Object.keys(update).length === 0) return;
+  const { error } = await getSupabaseClient().from("agents").update(update).eq("id", agentId);
+  if (error) throw new Error(`Could not save trading defaults: ${error.message}`);
 }
 
 export async function getRecentEvents(agentId: string, limit = 20): Promise<AgentEvent[]> {

@@ -16,6 +16,11 @@ create table if not exists agents (
   wallet_address text,
   daily_budget numeric(18, 6) not null default 1.00,
   approval_threshold numeric(18, 6) not null default 0.50,
+  default_stop_loss_pct numeric,
+  default_take_profit_pct numeric,
+  trading_notes text,
+  preferred_trading_symbols text[] not null default '{}'
+    check (preferred_trading_symbols <@ array['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT']::text[]),
   created_at timestamptz not null default now()
 );
 
@@ -27,7 +32,9 @@ create table if not exists tasks (
   agent_id uuid not null references agents(id) on delete cascade,
   title text not null,
   status text not null default 'PENDING'
-    check (status in ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
+    check (status in ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'STOPPED')),
+  origin text not null default 'API'
+    check (origin in ('MANUAL_CHAT', 'AUTONOMOUS', 'API')),
   created_at timestamptz not null default now(),
   completed_at timestamptz,
   result text
@@ -93,10 +100,43 @@ create table if not exists approvals (
 );
 
 -- ---------------------------------------------------------------------------
+-- position_watches (Binance Testnet stop-loss / take-profit watches)
+-- ---------------------------------------------------------------------------
+create table if not exists position_watches (
+  id uuid primary key default gen_random_uuid(),
+  agent_id uuid not null references agents(id) on delete cascade,
+  task_id uuid references tasks(id) on delete set null,
+  symbol text not null,
+  source_order_id text not null,
+  entry_price numeric not null,
+  quantity numeric not null,
+  stop_loss_pct numeric,
+  take_profit_pct numeric,
+  status text not null default 'OPEN'
+    check (status in (
+      'OPEN', 'TRIGGERED_SELLING', 'CLOSED_STOP_LOSS', 'CLOSED_TAKE_PROFIT',
+      'CLOSED_MANUAL', 'CLOSED_ERROR'
+    )),
+  consecutive_failures integer not null default 0,
+  last_error text,
+  triggered_at timestamptz,
+  closed_at timestamptz,
+  close_order_id text,
+  close_price numeric,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint position_watches_thresholds_required
+    check (stop_loss_pct is not null or take_profit_pct is not null),
+  constraint position_watches_source_order_unique unique (agent_id, source_order_id)
+);
+
+-- ---------------------------------------------------------------------------
 -- indexes
 -- ---------------------------------------------------------------------------
 create index if not exists idx_tasks_agent_id on tasks(agent_id);
 create index if not exists idx_tasks_status on tasks(status);
+create index if not exists idx_tasks_manual_history
+  on tasks(agent_id, created_at desc) where origin = 'MANUAL_CHAT';
 create index if not exists idx_transactions_agent_id on transactions(agent_id);
 create index if not exists idx_transactions_status on transactions(status);
 create index if not exists idx_transactions_timestamp on transactions(timestamp desc);
@@ -105,6 +145,16 @@ create index if not exists idx_events_timestamp on events(timestamp desc);
 create index if not exists idx_policies_agent_id on policies(agent_id);
 create index if not exists idx_approvals_transaction_id on approvals(transaction_id);
 create index if not exists idx_approvals_status on approvals(status);
+create unique index if not exists idx_events_one_agent_trade_per_task
+  on events(task_id)
+  where event_type = 'trade_requested' and details->>'requestSource' = 'AGENT_TASK';
+create index if not exists idx_position_watches_open
+  on position_watches(agent_id)
+  where status = 'OPEN';
+create index if not exists idx_position_watches_agent
+  on position_watches(agent_id);
+create unique index if not exists position_watches_source_order_unique
+  on position_watches(agent_id, source_order_id);
 
 -- ---------------------------------------------------------------------------
 -- row level security
@@ -123,3 +173,4 @@ alter table transactions enable row level security;
 alter table events enable row level security;
 alter table policies enable row level security;
 alter table approvals enable row level security;
+alter table position_watches enable row level security;
