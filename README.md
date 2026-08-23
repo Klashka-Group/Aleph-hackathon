@@ -308,6 +308,15 @@ npm run lint
 npm run build
 ~~~
 
+## Binance Spot Testnet demo
+
+KAi can simulate Spot MARKET BUY and SELL operations using a dedicated Binance
+Spot Testnet account. It never accepts Binance Mainnet endpoints, withdrawals,
+margin, futures, or leverage. Configure the demo-only credentials in the
+git-ignored `.env.local`; never commit them. The full key setup, demo prompts,
+audit events, and x402/WDK separation are documented in
+[docs/binance-testnet-demo.md](./docs/binance-testnet-demo.md).
+
 ## API routes
 
 All routes below are private server-side tools and require the
