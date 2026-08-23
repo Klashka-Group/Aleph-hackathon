@@ -87,7 +87,7 @@ export function getWdk(): WDK {
 
 /**
  * Returns the WDK account for the given BIP-44 index (default: 0).
- * This is the account AgentPay's agent operates on behalf of the user.
+ * This is the account KAI's agent operates on behalf of the user.
  */
 export async function getAgentAccount(index = 0) {
   const wdk = getWdk();

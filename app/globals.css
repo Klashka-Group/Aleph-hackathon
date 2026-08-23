@@ -64,8 +64,8 @@
   --accent: oklch(0.28 0.03 292.5);
   --accent-foreground: oklch(0.85 0.05 292.5);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(1 0.004 285 / 10%);
-  --input: oklch(1 0.004 285 / 15%);
+  --border: oklch(1 0.004 285 / 16%);
+  --input: oklch(1 0.004 285 / 32%);
   --ring: oklch(0.62 0.19 292.5);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
@@ -99,8 +99,8 @@
   --accent: oklch(0.28 0.03 292.5);
   --accent-foreground: oklch(0.85 0.05 292.5);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0.004 285 / 10%);
-  --input: oklch(1 0.004 285 / 15%);
+  --border: oklch(1 0.004 285 / 16%);
+  --input: oklch(1 0.004 285 / 32%);
   --ring: oklch(0.62 0.19 292.5);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
@@ -117,12 +117,26 @@
   --sidebar-ring: oklch(0.62 0.19 292.5);
 }
 
+/*
+ * Shared gradient + noise surface — applied to both <body> and the
+ * floating dock (components/dashboard/sidebar.tsx) so the dock reads as a
+ * cut-out window onto the same background instead of a separately
+ * colored panel. Both use background-attachment: fixed and are
+ * viewport-anchored, so the gradients line up seamlessly between them.
+ */
+.app-surface-bg {
+  background-color: var(--background);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse 1100px 800px at 12% -8%, oklch(0.62 0.19 292.5 / 10%), transparent 60%),
+    radial-gradient(ellipse 900px 700px at 100% 105%, oklch(0.62 0.19 292.5 / 6%), transparent 55%);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-attachment: fixed, fixed, fixed;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground;
   }
   html {
     @apply font-sans;

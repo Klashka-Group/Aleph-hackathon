@@ -6,10 +6,13 @@ import {
   Clock,
   DollarSign,
   Globe,
+  MessageCircle,
   ShieldCheck,
   ShieldX,
+  Target,
   Wallet,
   Wrench,
+  XCircle,
 } from "lucide-react";
 import type { AgentEvent } from "@/lib/types";
 
@@ -51,6 +54,14 @@ const EVENT_META: Record<string, { label: string; icon: typeof Clock; className:
   approval_requested: { label: "Approval requested", icon: AlertTriangle, className: "text-amber-600" },
   approval_granted: { label: "Approval granted", icon: CheckCircle2, className: "text-emerald-600" },
   approval_denied: { label: "Approval denied", icon: ShieldX, className: "text-destructive" },
+
+  position_watch_created: { label: "Stop-loss/take-profit watch set", icon: Target, className: "text-blue-600" },
+  position_watch_triggered: { label: "Watch triggered", icon: AlertTriangle, className: "text-amber-600" },
+  position_watch_closed: { label: "Watch closed", icon: CheckCircle2, className: "text-emerald-600" },
+  position_watch_cancelled: { label: "Watch cancelled", icon: XCircle, className: "text-muted-foreground" },
+  position_watch_error: { label: "Watch error", icon: Ban, className: "text-destructive" },
+
+  trading_preferences_saved: { label: "Trading preferences saved", icon: MessageCircle, className: "text-blue-600" },
 };
 
 function humanize(eventType: string): string {

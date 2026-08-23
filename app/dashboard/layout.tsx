@@ -23,12 +23,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   }
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="h-screen overflow-hidden">
       <AutoRefresh />
-      <DashboardSidebar agentStatus={agent.status} walletAddress={walletAddress} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted/20 p-6">{children}</main>
-      </div>
+      <DashboardSidebar walletAddress={walletAddress} />
+      <main className="h-screen overflow-x-hidden overflow-y-auto bg-muted/20 p-6 pl-23">{children}</main>
     </div>
   );
 }

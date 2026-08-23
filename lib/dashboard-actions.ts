@@ -1,13 +1,20 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createAgent, getAgentByOwner, getLlmSettings, updateLlmSettings } from "@/lib/dashboard-data";
+import {
+  createAgent,
+  getAgentByOwner,
+  getLlmSettings,
+  updateLlmSettings,
+  updateTradingDefaults,
+} from "@/lib/dashboard-data";
 import { ApprovalAlreadyDecidedError, ApprovalNotFoundError, getApproval } from "@/lib/approvals";
 import { decideApprovalAndResume } from "@/lib/approval-workflow";
 import { getSessionAddress } from "@/lib/auth";
 import { updateGuardrails } from "@/lib/guardrails";
 import { getSupabaseClient } from "@/lib/supabase-client";
 import type { LlmProvider } from "@/lib/llm-client";
+import { cancelPositionWatch } from "@/lib/binance/position-watches";
 
 export interface ActionResult {
   ok: boolean;
@@ -145,6 +152,72 @@ export async function updateGuardrailsAction(
       blockedRecipients: parseListField(formData.get("blockedRecipients")),
       allowedRecipients: parseListField(formData.get("allowedRecipients")),
     });
+    revalidatePath("/dashboard", "layout");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+const PERCENT = /^\d+(?:\.\d+)?$/;
+
+function parsePercentField(value: FormDataEntryValue | null, label: string): string | null {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return null;
+  if (!PERCENT.test(trimmed) || Number(trimmed) <= 0 || Number(trimmed) > 100) {
+    throw new Error(`${label} must be a decimal between 0 and 100.`);
+  }
+  return trimmed;
+}
+
+/**
+ * Saves this agent's default stop-loss/take-profit percentages. When set,
+ * KAI applies them automatically after a Testnet BUY unless the user's own
+ * instruction gives different thresholds for that trade (see
+ * lib/system-prompt.ts). Leaving a field blank clears that default.
+ */
+export async function updateTradingDefaultsAction(
+  _prev: ActionResult,
+  formData: FormData
+): Promise<ActionResult> {
+  const sessionAddress = await getSessionAddress();
+  if (!sessionAddress) return { ok: false, error: "Not logged in." };
+
+  const ownAgent = await getAgentByOwner(sessionAddress);
+  if (!ownAgent) return { ok: false, error: "You don't have an agent yet." };
+
+  try {
+    const defaultStopLossPct = parsePercentField(formData.get("defaultStopLossPct"), "Default stop-loss");
+    const defaultTakeProfitPct = parsePercentField(formData.get("defaultTakeProfitPct"), "Default take-profit");
+    await updateTradingDefaults(ownAgent.id, { defaultStopLossPct, defaultTakeProfitPct });
+    revalidatePath("/dashboard", "layout");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Cancels an OPEN stop-loss/take-profit watch without selling. The agentId
+ * passed to cancelPositionWatch always comes from the session's own agent
+ * (never a client-supplied field) so one wallet can't cancel another's watch.
+ */
+export async function cancelPositionWatchAction(_prev: ActionResult, formData: FormData): Promise<ActionResult> {
+  const sessionAddress = await getSessionAddress();
+  if (!sessionAddress) return { ok: false, error: "Not logged in." };
+
+  const watchId = String(formData.get("watchId") ?? "");
+  if (!watchId) return { ok: false, error: "Missing watch id." };
+
+  const ownAgent = await getAgentByOwner(sessionAddress);
+  if (!ownAgent) return { ok: false, error: "You don't have an agent yet." };
+
+  try {
+    const watch = await cancelPositionWatch(watchId, ownAgent.id);
+    if (!watch) {
+      return { ok: false, error: "Watch was not found, already closed, or does not belong to your agent." };
+    }
+    revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard", "layout");
     return { ok: true };
   } catch (error) {

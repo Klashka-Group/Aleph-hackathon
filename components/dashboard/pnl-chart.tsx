@@ -11,7 +11,23 @@ export interface DailyPnl {
 const SUCCESS_COLOR = "#10b981";
 const FAILED_COLOR = "var(--destructive)";
 
-export function PnlChart({ data }: { data: DailyPnl[] }) {
+export function PnlChart({
+  data,
+  successLabel = "Exitosos",
+  failedLabel = "Fallidos",
+  unit = "USD₮",
+  emptyMessage = "Todavía no hay pagos registrados",
+  showFailed = true,
+}: {
+  data: DailyPnl[];
+  successLabel?: string;
+  failedLabel?: string;
+  /** Appended to the tooltip value, e.g. "USD₮" — pass "" for plain counts. */
+  unit?: string;
+  emptyMessage?: string;
+  /** Hide the second series/legend entry for categories with no natural success/failure split. */
+  showFailed?: boolean;
+}) {
   const hasActivity = data.some((day) => day.success > 0 || day.failed > 0);
 
   return (
@@ -54,7 +70,7 @@ export function PnlChart({ data }: { data: DailyPnl[] }) {
             boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
           }}
           labelStyle={{ color: "var(--popover-foreground)", fontWeight: 600, marginBottom: 4 }}
-          formatter={(value) => [`${value} USD₮`]}
+          formatter={(value) => [unit ? `${value} ${unit}` : String(value)]}
         />
         <Legend
           verticalAlign="top"
@@ -65,11 +81,13 @@ export function PnlChart({ data }: { data: DailyPnl[] }) {
         />
         {!hasActivity && (
           <text x="50%" y="50%" textAnchor="middle" fill="var(--muted-foreground)" fontSize={12}>
-            Todavía no hay pagos registrados
+            {emptyMessage}
           </text>
         )}
-        <Bar dataKey="success" name="Exitosos" fill="url(#pnl-success)" radius={[4, 4, 0, 0]} maxBarSize={22} />
-        <Bar dataKey="failed" name="Fallidos" fill="url(#pnl-failed)" radius={[4, 4, 0, 0]} maxBarSize={22} />
+        <Bar dataKey="success" name={successLabel} fill="url(#pnl-success)" radius={[4, 4, 0, 0]} maxBarSize={22} />
+        {showFailed && (
+          <Bar dataKey="failed" name={failedLabel} fill="url(#pnl-failed)" radius={[4, 4, 0, 0]} maxBarSize={22} />
+        )}
       </BarChart>
     </ResponsiveContainer>
   );

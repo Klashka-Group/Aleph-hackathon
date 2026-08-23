@@ -1,13 +1,16 @@
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
 
 /**
  * Compact markdown rendering for chat bubbles — the model's replies often
- * use **bold**, lists, and inline code. Overrides strip default browser
- * margins so it still reads naturally inside a small bubble instead of like
- * a full article. Safe to feed partial/still-streaming markdown: an
- * unclosed `**` just renders as literal text until the closing marker
- * arrives on a later chunk.
+ * use **bold**, lists, tables, and inline code. remark-gfm adds GitHub-
+ * flavored extensions (tables, strikethrough, autolinks) that plain
+ * CommonMark doesn't support. Overrides strip default browser margins so it
+ * still reads naturally inside a small bubble instead of like a full
+ * article. Safe to feed partial/still-streaming markdown: an unclosed `**`
+ * just renders as literal text until the closing marker arrives on a later
+ * chunk.
  */
 
 const components: Components = {
@@ -35,12 +38,22 @@ const components: Components = {
       {children}
     </a>
   ),
+  table: ({ children }) => (
+    <div className="mb-2 overflow-x-auto last:mb-0">
+      <table className="w-full border-collapse text-xs">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="bg-black/10 dark:bg-white/10">{children}</thead>,
+  th: ({ children }) => <th className="border border-current/10 px-2 py-1 text-left font-semibold">{children}</th>,
+  td: ({ children }) => <td className="border border-current/10 px-2 py-1 align-top">{children}</td>,
 };
 
 export function MarkdownText({ text }: { text: string }) {
   return (
     <div className="[&>*:last-child]:mb-0">
-      <ReactMarkdown components={components}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {text}
+      </ReactMarkdown>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AlertTriangle, Coins, Target, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Coins, Target, Wallet, XCircle } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { getAgentByOwner, getRecentEvents, getTasks } from "@/lib/dashboard-data";
@@ -7,35 +7,14 @@ import { getSessionAddress } from "@/lib/auth";
 import { getUsdtBalance } from "@/lib/wallet";
 import { getDailySpending } from "@/lib/guardrails";
 import { listApprovals } from "@/lib/approvals";
-import { EventRow } from "@/components/dashboard/event-row";
+import { ActivityFeed } from "@/components/dashboard/activity-feed";
+import { StatChip } from "@/components/dashboard/stat-chip";
 import { AgentChat } from "@/components/dashboard/agent-chat";
-import { PnlChart, type DailyPnl } from "@/components/dashboard/pnl-chart";
 import { getTransactionHistory } from "@/lib/wallet";
 import { getAutonomousFrames } from "@/lib/frames";
+import { listPositionWatches } from "@/lib/binance/position-watches";
 
 export const dynamic = "force-dynamic";
-
-function buildDailyPnl(transactions: Awaited<ReturnType<typeof getTransactionHistory>>, days = 14): DailyPnl[] {
-  const buckets = new Map<string, { success: number; failed: number }>();
-  const now = new Date();
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const day = new Date(now);
-    day.setUTCDate(day.getUTCDate() - i);
-    buckets.set(day.toISOString().slice(0, 10), { success: 0, failed: 0 });
-  }
-  for (const tx of transactions) {
-    const bucket = buckets.get(tx.timestamp.slice(0, 10));
-    if (!bucket) continue;
-    const amount = Number(tx.amount) || 0;
-    if (tx.status === "SUCCESS") bucket.success += amount;
-    else if (tx.status === "FAILED") bucket.failed += amount;
-  }
-  return Array.from(buckets.entries()).map(([date, value]) => ({
-    date: date.slice(5),
-    success: Number(value.success.toFixed(4)),
-    failed: Number(value.failed.toFixed(4)),
-  }));
-}
 
 export default async function OverviewPage() {
   const walletAddress = await getSessionAddress();
@@ -43,16 +22,19 @@ export default async function OverviewPage() {
   const agent = await getAgentByOwner(walletAddress);
   if (!agent) return null; // layout already handles the no-agent empty state
 
-  const [balance, spending, pendingApprovals, tasks, events, transactions] = await Promise.all([
+  const [balance, spending, pendingApprovals, tasks, events, transactions, positionWatches] = await Promise.all([
     getUsdtBalance(agent.id).catch(() => null),
     getDailySpending(agent.id).catch(() => null),
     listApprovals({ agentId: agent.id, status: "PENDING" }).catch(() => []),
     getTasks(agent.id, 10),
     getRecentEvents(agent.id, 50),
     getTransactionHistory(agent.id).catch(() => []),
+    listPositionWatches(agent.id).catch(() => []),
   ]);
+  const openWatchCount = positionWatches.filter((watch) => watch.status === "OPEN").length;
+  const takeProfitWatchCount = positionWatches.filter((watch) => watch.status === "CLOSED_TAKE_PROFIT").length;
+  const stopLossWatchCount = positionWatches.filter((watch) => watch.status === "CLOSED_STOP_LOSS").length;
 
-  const dailyPnl = buildDailyPnl(transactions);
   const autonomousFrames = getAutonomousFrames();
 
   return (
@@ -132,6 +114,13 @@ export default async function OverviewPage() {
         </Card>
       </div>
 
+      <Link href="/dashboard/settings?tab=trading" className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+        <span className="font-medium text-muted-foreground">Position watches:</span>
+        <StatChip icon={Target} label="open" value={openWatchCount} tone="primary" />
+        <StatChip icon={CheckCircle2} label="take-profit" value={takeProfitWatchCount} tone="emerald" />
+        <StatChip icon={XCircle} label="stop-loss" value={stopLossWatchCount} tone="destructive" />
+      </Link>
+
       <div className="grid min-h-0 flex-1 items-stretch gap-3 lg:grid-cols-2">
         <Card size="sm" className="flex h-full min-h-0 flex-col overflow-hidden">
           <CardContent className="min-h-0 flex-1 px-0">
@@ -143,23 +132,15 @@ export default async function OverviewPage() {
           <CardHeader>
             <CardTitle className="text-base">Actividad en vivo</CardTitle>
           </CardHeader>
-          <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-            <div className="flex h-40 shrink-0 flex-col gap-2 overflow-y-auto">
-              {events.length === 0 && <p className="text-sm text-muted-foreground">No activity yet.</p>}
-              {events.map((event) => (
-                <EventRow key={event.id} event={event} />
-              ))}
-              <Link href="/dashboard/activity" className="mt-1 text-xs text-primary underline">
-                View full activity feed
-              </Link>
-            </div>
-
-            <div className="flex min-h-0 flex-1 flex-col border-t pt-3">
-              <p className="mb-2 shrink-0 text-sm font-medium">Pagos exitosos vs. fallidos (últimos 14 días)</p>
-              <div className="min-h-0 flex-1">
-                <PnlChart data={dailyPnl} />
-              </div>
-            </div>
+          <CardContent className="min-h-0 flex-1">
+            <ActivityFeed
+              events={events}
+              transactions={transactions}
+              positionWatches={positionWatches}
+              compact
+              showChart
+              viewAllHref="/dashboard/activity"
+            />
           </CardContent>
         </Card>
       </div>

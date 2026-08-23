@@ -17,7 +17,11 @@ import type { AgentStatus, Task } from "@/lib/types";
 // mechanically repeating a fixed prompt. Every tool call still goes through
 // the same policy engine / guardrails as a human-typed message.
 const AUTONOMOUS_PROMPT =
-  "Autonomous mode: decide on your own the single most useful next action within your budget and policy — check your balance, discover and pay for a worthwhile x402 API, or make a payment if warranted. Take one concrete action using your tools, then briefly explain what you did and why.";
+  "Autonomous mode: decide on your own the single most useful next action within your budget and policy — " +
+  "check your balance, discover and pay for a worthwhile x402 API, make a payment if warranted, or check " +
+  "the Binance Testnet market and trade if it looks worthwhile. If you don't have this user's trading " +
+  "preferences saved yet and are about to trade, ask for them first instead of acting. Take one concrete " +
+  "action (or ask your question) using your tools, then briefly explain what you did and why.";
 
 const AUTONOMOUS_ROUND_DELAY_MS = 4000;
 
@@ -190,16 +194,28 @@ function AutonomousOverlay({
   log,
   frames,
   onStop,
+  awaitingInput,
+  replyPending,
+  onReply,
 }: {
   log: AutonomousRound[];
   frames: string[];
   onStop: () => void;
+  awaitingInput: boolean;
+  replyPending: boolean;
+  onReply: (text: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+  const replyFormRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [log]);
+  }, [log, awaitingInput]);
+
+  useEffect(() => {
+    if (awaitingInput) replyRef.current?.focus();
+  }, [awaitingInput]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
@@ -210,7 +226,7 @@ function AutonomousOverlay({
             {frames.length === 0 && (
               <span className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
             )}
-            Ejecutando tareas de forma autónoma…
+            {awaitingInput ? "Esperando tu respuesta…" : "Ejecutando tareas de forma autónoma…"}
           </div>
         </div>
         <Button type="button" size="sm" variant="destructive" onClick={onStop} className="shrink-0 gap-1.5">
@@ -224,6 +240,38 @@ function AutonomousOverlay({
           <AutonomousRoundRow key={round.id} round={round} />
         ))}
       </div>
+      {awaitingInput && (
+        <form
+          ref={replyFormRef}
+          className="flex shrink-0 items-end gap-2 rounded-lg border border-primary/30 bg-primary/5 p-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const value = replyRef.current?.value.trim();
+            if (!value || replyPending) return;
+            replyRef.current!.value = "";
+            onReply(value);
+          }}
+        >
+          <Textarea
+            ref={replyRef}
+            placeholder="Respondele a KAI…"
+            required
+            maxLength={500}
+            disabled={replyPending}
+            rows={1}
+            className="min-h-0 max-h-32 min-w-0 flex-1 resize-none rounded-full px-4 py-2"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                replyFormRef.current?.requestSubmit();
+              }
+            }}
+          />
+          <Button type="submit" size="icon" disabled={replyPending} className="size-9 shrink-0 rounded-full">
+            <Send className="size-4" />
+          </Button>
+        </form>
+      )}
     </div>
   );
 }
@@ -245,6 +293,8 @@ export function AgentChat({
   const [formError, setFormError] = useState<string | null>(null);
   const [autonomous, setAutonomous] = useState(false);
   const [autonomousLog, setAutonomousLog] = useState<AutonomousRound[]>([]);
+  const [awaitingAutonomousInput, setAwaitingAutonomousInput] = useState(false);
+  const [autonomousReplyPending, setAutonomousReplyPending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -349,8 +399,15 @@ export function AgentChat({
     }
   }
 
-  /** Runs one autonomous round; returns whether the loop should continue. */
-  async function runAutonomousRound(): Promise<"CONTINUE" | "STOP"> {
+  /**
+   * Runs one autonomous round with the given title (either the fixed
+   * AUTONOMOUS_PROMPT, or the user's typed reply once they answer a
+   * question). Returns AWAITING_INPUT when the model's reply contained no
+   * tool calls — a strong signal it asked a question instead of acting
+   * (e.g. the trading-preferences onboarding questionnaire) — so the loop
+   * knows to pause instead of immediately firing the next generic round.
+   */
+  async function runAutonomousRound(title: string): Promise<"CONTINUE" | "STOP" | "AWAITING_INPUT"> {
     roundCounterRef.current += 1;
     const roundId = `auto-${Date.now()}-${roundCounterRef.current}`;
     const index = roundCounterRef.current;
@@ -363,7 +420,7 @@ export function AgentChat({
       const response = await fetch("/api/agent/task/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agentId, title: AUTONOMOUS_PROMPT, sessionId: autonomousSessionIdRef.current }),
+        body: JSON.stringify({ agentId, title, sessionId: autonomousSessionIdRef.current }),
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {
@@ -375,6 +432,7 @@ export function AgentChat({
       const decoder = new TextDecoder();
       let buffer = "";
       let outcome: string | undefined;
+      let toolCallCount = 0;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -392,6 +450,7 @@ export function AgentChat({
             setAutonomousLog((prev) => prev.map((r) => (r.id === roundId ? { ...r, text: r.text + delta } : r)));
           } else if (event.type === "tool_call_start" && typeof event.name === "string") {
             const name = event.name;
+            toolCallCount += 1;
             setAutonomousLog((prev) =>
               prev.map((r) => (r.id === roundId ? { ...r, toolCalls: [...r.toolCalls, name] } : r))
             );
@@ -421,6 +480,7 @@ export function AgentChat({
       if (outcome === "STOPPED") {
         return "STOP";
       }
+      if (toolCallCount === 0) return "AWAITING_INPUT";
       return "CONTINUE";
     } catch (err) {
       if (controller.signal.aborted) return "STOP";
@@ -435,10 +495,14 @@ export function AgentChat({
 
   async function runAutonomousLoop() {
     while (autonomousRef.current) {
-      const result = await runAutonomousRound();
+      const result = await runAutonomousRound(AUTONOMOUS_PROMPT);
       if (result === "STOP") {
         autonomousRef.current = false;
         setAutonomous(false);
+        break;
+      }
+      if (result === "AWAITING_INPUT") {
+        setAwaitingAutonomousInput(true);
         break;
       }
       if (!autonomousRef.current) break;
@@ -446,10 +510,36 @@ export function AgentChat({
     }
   }
 
+  /** Sends the user's typed answer (while paused) as this same round's next message, then resumes. */
+  async function handleAutonomousReply(text: string) {
+    setAwaitingAutonomousInput(false);
+    setAutonomousReplyPending(true);
+    try {
+      const result = await runAutonomousRound(text);
+      if (result === "STOP") {
+        autonomousRef.current = false;
+        setAutonomous(false);
+        return;
+      }
+      if (result === "AWAITING_INPUT") {
+        setAwaitingAutonomousInput(true);
+        return;
+      }
+      if (autonomousRef.current) {
+        await new Promise((resolve) => setTimeout(resolve, AUTONOMOUS_ROUND_DELAY_MS));
+        void runAutonomousLoop();
+      }
+    } finally {
+      setAutonomousReplyPending(false);
+    }
+  }
+
   async function stopAutonomousMode() {
     const sessionId = autonomousSessionIdRef.current;
     setAutonomous(false);
     autonomousRef.current = false;
+    setAwaitingAutonomousInput(false);
+    setAutonomousReplyPending(false);
 
     if (sessionId) {
       try {
@@ -474,6 +564,7 @@ export function AgentChat({
     autonomousRef.current = checked;
     if (checked) {
       setAutonomousLog([]);
+      setAwaitingAutonomousInput(false);
       roundCounterRef.current = 0;
       autonomousSessionIdRef.current = crypto.randomUUID();
       void runAutonomousLoop();
@@ -497,7 +588,14 @@ export function AgentChat({
       </div>
 
       {autonomous ? (
-        <AutonomousOverlay log={autonomousLog} frames={frames} onStop={() => void stopAutonomousMode()} />
+        <AutonomousOverlay
+          log={autonomousLog}
+          frames={frames}
+          onStop={() => void stopAutonomousMode()}
+          awaitingInput={awaitingAutonomousInput}
+          replyPending={autonomousReplyPending}
+          onReply={(text) => void handleAutonomousReply(text)}
+        />
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">

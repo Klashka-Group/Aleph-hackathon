@@ -184,7 +184,7 @@ export async function getWalletConnection(agentId?: string): Promise<WalletConne
     tokenSymbol: "USD₮",
     decimals: USDT_DECIMALS,
   };
-  console.info(`[AgentPay] WDK wallet connected on ${connection.network}: ${connection.address}`);
+  console.info(`[KAI] WDK wallet connected on ${connection.network}: ${connection.address}`);
   if (agentId) {
     const { error } = await getSupabaseClient()
       .from("agents")
