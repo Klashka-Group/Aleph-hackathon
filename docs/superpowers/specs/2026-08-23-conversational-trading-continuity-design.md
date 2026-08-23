@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-08-23
 
-**Estado:** Dirección aprobada; pendiente de revisión de esta especificación
+**Estado:** Aprobado para implementación
 **Alcance:** Chat manual del dashboard y onboarding de Binance Spot Testnet
 
 ## Problema
@@ -21,6 +21,7 @@ Hay tres problemas adicionales:
 - Interpretar confirmaciones breves según la última propuesta pendiente.
 - Preguntar una sola vez y únicamente por datos necesarios.
 - Guardar y reutilizar correctamente SL/TP sin depender de notas opcionales.
+- Aceptar compras expresadas como importe de cotización (`25 USDT de BTC`) o como cantidad del activo base (`0.05 BTC`) sin confundir sus unidades.
 - Mantener el idioma dominante de la conversación y respuestas concisas.
 - Manejar abortos sin perder el último contexto confirmado ni repetir automáticamente una orden financiera.
 - Conservar las políticas y herramientas server-side existentes.
@@ -127,6 +128,33 @@ Las instrucciones del modelo y descripciones de schema harán explícita la norm
 
 Este comportamiento se limita al contexto de SL/TP para no reinterpretar cantidades en USDT. En `buy_crypto_testnet`, `amountUSDT: 0.10` sigue significando exactamente `0.10 USDT`.
 
+### Unidades de compra
+
+`buy_crypto_testnet` aceptará exactamente una de estas dos formas estructuradas:
+
+```ts
+type TestnetBuyAmount =
+  | { amountUSDT: number; quantity?: never }
+  | { amountUSDT?: never; quantity: number };
+```
+
+- `Compra 25 USDT de BTC` produce `{ symbol: "BTCUSDT", amountUSDT: 25 }` y Binance recibe `quoteOrderQty`.
+- `Compra 0.05 BTC` produce `{ symbol: "BTCUSDT", quantity: 0.05 }` y Binance recibe `quantity`.
+- El handler exige que haya exactamente un campo positivo; rechaza tanto cero campos como ambos campos juntos.
+- La cantidad base se normaliza contra `LOT_SIZE` y su importe estimado en USDT se calcula con el precio actual antes de consultar la política. La política y el límite máximo siguen evaluándose en USDT.
+- Un importe base que exceda el máximo permitido se rechaza con una explicación concreta; nunca se convierte silenciosamente en USDT ni se simula como ejecutado.
+- Los eventos de trading guardan `amountMode` (`QUOTE_USDT` o `BASE_QUANTITY`), el valor solicitado y el importe USDT usado para la decisión de política.
+
+El cliente Binance usará un input discriminado equivalente:
+
+```ts
+type MarketBuyInput =
+  | { quoteAmountUSDT: string; baseQuantity?: never; clientOrderId: string }
+  | { quoteAmountUSDT?: never; baseQuantity: string; clientOrderId: string };
+```
+
+Así, la capa que firma la petición nunca puede enviar simultáneamente `quoteOrderQty` y `quantity`.
+
 ### Reglas conversacionales
 
 El system prompt incorporará reglas breves y comprobables:
@@ -136,7 +164,7 @@ El system prompt incorporará reglas breves y comprobables:
 3. KAI responde en el idioma dominante del historial. Una confirmación corta en otro idioma no cambia por sí sola el idioma de la conversación.
 4. KAI pregunta únicamente por campos obligatorios ausentes y agrupa la pregunta en un mensaje compacto.
 5. No muestra nombres internos como `save_trading_preferences` o `buy_crypto_testnet` en texto dirigido al usuario.
-6. Si una compra manual ya contiene símbolo, importe y defaults guardados o valores explícitos, KAI ejecuta la orden Testnet y configura el watch sin repetir onboarding.
+6. Si una compra manual ya contiene símbolo, importe o cantidad base, y defaults guardados o valores explícitos, KAI ejecuta la orden Testnet y configura el watch sin repetir onboarding.
 7. Una instrucción de compra explícita ya representa intención de ejecución; no requiere una segunda confirmación conversacional cuando todos los parámetros están presentes. Las aprobaciones formales de pagos reales permanecen separadas.
 8. Cada tarea puede enviar como máximo una orden Binance. Una petición con varias operaciones se divide en tareas separadas y KAI lo comunica de forma breve.
 
@@ -154,6 +182,13 @@ KAI: Preferencias guardadas: SL 10%, TP 15%.
 
 Usuario: Compra 25 USDT de BTC en Binance Testnet
 KAI: Ejecuta una compra BTCUSDT por 25 USDT y, tras el fill, crea el watch con SL 10% y TP 15%.
+```
+
+También se admite la forma en activo base:
+
+```text
+Usuario: Compra 0.05 BTC en Binance Testnet usando esos valores
+KAI: Calcula el valor estimado en USDT, valida política y filtros de Binance, y ejecuta exactamente 0.05 BTC si está permitido. Si supera el límite, explica el rechazo sin repetir el onboarding.
 ```
 
 La respuesta final de compra mostrará ambiente Testnet, símbolo, importe, estado de la orden y los límites aplicados. No mostrará una tabla de herramientas.
@@ -177,9 +212,9 @@ El abort de una solicitud y el cierre de una conversación serán conceptos sepa
 
 Cada tarea puede generar una sola orden Binance. El handler comprobará los eventos persistidos antes de aceptar un segundo intento y devolverá la orden existente o un resultado de reconciliación; nunca enviará una segunda orden desde la misma tarea.
 
-La orden usará un `newClientOrderId` determinista derivado del `taskId` y del lado (`BUY`/`SELL`): `kai_<side>_<24 caracteres hex del taskId>`. Tendrá como máximo 33 caracteres, dentro del límite de Binance. Antes del envío, `trade_requested` persistirá símbolo, lado, importe, client order id y los SL/TP normalizados solicitados.
+La orden usará un `newClientOrderId` determinista derivado del `taskId` y del lado (`BUY`/`SELL`): `kai_<side>_<24 caracteres hex del taskId>`. Tendrá como máximo 33 caracteres, dentro del límite de Binance. Antes del envío, `trade_requested` persistirá símbolo, lado, modo de cantidad, valor solicitado, valor estimado en USDT, client order id y los SL/TP normalizados solicitados.
 
-`buy_crypto_testnet` recibirá opcionalmente los thresholds estructurados de protección. Cuando la orden quede `FILLED`, el mismo handler creará inmediatamente el position watch; no dependerá de que el modelo haga una segunda tool call. `position_watches` tendrá una restricción única por `{ agent_id, source_order_id }`, y la creación se volverá idempotente. `set_stop_loss_take_profit` permanecerá disponible para configurar o cambiar protección sobre una orden existente.
+`buy_crypto_testnet` recibirá una unión exclusiva de `amountUSDT` o `quantity` y, opcionalmente, los thresholds estructurados de protección. Cuando la orden quede `FILLED`, el mismo handler creará inmediatamente el position watch; no dependerá de que el modelo haga una segunda tool call. `position_watches` tendrá una restricción única por `{ agent_id, source_order_id }`, y la creación se volverá idempotente. `set_stop_loss_take_profit` permanecerá disponible para configurar o cambiar protección sobre una orden existente.
 
 ### Reconciliación de órdenes Testnet
 
@@ -244,7 +279,9 @@ La implementación comenzará con pruebas fallidas para:
 11. Resolver `EXECUTED`, `EXECUTED_WITH_WATCH`, `EXECUTED_WITHOUT_WATCH`, `NOT_EXECUTED` y `UNKNOWN`.
 12. Reparar idempotentemente un watch faltante después de una compra filled.
 13. Impedir que un `sessionId` autónomo mezcle historial entre agentes.
-14. Preservar las pruebas existentes de política, Binance, approvals, streaming y x402.
+14. Enviar `quoteOrderQty` para `amountUSDT`, enviar `quantity` para cantidad base y rechazar inputs ausentes o dobles.
+15. Convertir cantidad base a valor estimado en USDT antes de validar la política y rechazarla si excede el límite.
+16. Preservar las pruebas existentes de política, Binance, approvals, streaming y x402.
 
 El transcript proporcionado por el usuario se conservará como caso de aceptación. No se ejecutarán frontend ni backend durante la implementación; la verificación será mediante tests, ESLint, TypeScript y revisión estática.
 
@@ -254,6 +291,7 @@ El transcript proporcionado por el usuario se conservará como caso de aceptaci�
 - `its okay` o `i confirm it` confirma la propuesta anterior en lugar de reiniciar el chat.
 - Guardar símbolos + SL/TP sin notas evita que KAI vuelva a ejecutar el onboarding.
 - Una compra posterior de `25 USDT de BTC` usa `BTCUSDT` y los defaults guardados sin repetir preguntas.
+- Una compra de `0.05 BTC` se trata como cantidad base, se valida por su valor USDT estimado y se ejecuta o rechaza por política sin volver a preguntar por datos ya conocidos.
 - El usuario ve `10% / 15%`, y el servidor persiste los valores canónicos `10 / 15` después de normalizar la unidad estructurada.
 - Las respuestas permanecen concisas y en español dominante.
 - Un abort no muestra el texto crudo, no elimina el contexto completado y reconcilia tanto la orden como su watch antes de habilitar otra interacción.
