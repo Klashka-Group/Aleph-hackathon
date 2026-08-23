@@ -13,8 +13,15 @@ import { AgentChat } from "@/components/dashboard/agent-chat";
 import { getTransactionHistory } from "@/lib/wallet";
 import { getAutonomousFrames } from "@/lib/frames";
 import { listPositionWatches } from "@/lib/binance/position-watches";
+import { BinanceTestnetClient } from "@/lib/binance/client";
 
 export const dynamic = "force-dynamic";
+
+function formatAmount(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const fixed = value.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+  return fixed || "0";
+}
 
 export default async function OverviewPage() {
   const walletAddress = await getSessionAddress();
@@ -22,18 +29,28 @@ export default async function OverviewPage() {
   const agent = await getAgentByOwner(walletAddress);
   if (!agent) return null; // layout already handles the no-agent empty state
 
-  const [balance, spending, pendingApprovals, tasks, events, transactions, positionWatches] = await Promise.all([
-    getUsdtBalance(agent.id).catch(() => null),
-    getDailySpending(agent.id).catch(() => null),
-    listApprovals({ agentId: agent.id, status: "PENDING" }).catch(() => []),
-    getTasks(agent.id, 10),
-    getRecentEvents(agent.id, 50),
-    getTransactionHistory(agent.id).catch(() => []),
-    listPositionWatches(agent.id).catch(() => []),
-  ]);
+  const [balance, spending, pendingApprovals, tasks, events, transactions, positionWatches, binanceBalances] =
+    await Promise.all([
+      getUsdtBalance(agent.id).catch(() => null),
+      getDailySpending(agent.id).catch(() => null),
+      listApprovals({ agentId: agent.id, status: "PENDING" }).catch(() => []),
+      getTasks(agent.id, 10),
+      getRecentEvents(agent.id, 50),
+      getTransactionHistory(agent.id).catch(() => []),
+      listPositionWatches(agent.id).catch(() => []),
+      new BinanceTestnetClient().getBalances().catch(() => []),
+    ]);
   const openWatchCount = positionWatches.filter((watch) => watch.status === "OPEN").length;
   const takeProfitWatchCount = positionWatches.filter((watch) => watch.status === "CLOSED_TAKE_PROFIT").length;
   const stopLossWatchCount = positionWatches.filter((watch) => watch.status === "CLOSED_STOP_LOSS").length;
+
+  // Two unrelated systems (Sepolia WDK wallet vs. Binance's own virtual Testnet
+  // ledger) added together for a single at-a-glance number — the card's
+  // subtext keeps the breakdown visible so this never reads as one real balance.
+  const walletUsdt = balance ? Number(balance.balance) : 0;
+  const binanceUsdtBalance = binanceBalances.find((entry) => entry.asset === "USDT");
+  const binanceUsdt = binanceUsdtBalance ? Number(binanceUsdtBalance.free) + Number(binanceUsdtBalance.locked) : 0;
+  const totalUsdt = walletUsdt + binanceUsdt;
 
   const autonomousFrames = getAutonomousFrames();
 
@@ -47,13 +64,11 @@ export default async function OverviewPage() {
             </span>
             <div>
               <CardDescription>USD₮ Balance</CardDescription>
-              <CardTitle className="text-lg">
-                {balance ? `${balance.balance} USD₮` : "Unavailable"}
-              </CardTitle>
+              <CardTitle className="text-lg">{formatAmount(totalUsdt)} USD₮</CardTitle>
             </div>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {balance ? balance.network : "Could not reach WDK/RPC"}
+            {formatAmount(walletUsdt)} wallet + {formatAmount(binanceUsdt)} Binance Testnet
           </CardContent>
         </Card>
 
