@@ -12,9 +12,9 @@ export default function Home() {
     <div className="flex flex-1 flex-col items-center justify-center gap-8 p-8">
       <div className="flex flex-col items-center gap-3 text-center">
         <Badge variant="secondary">Tether WDK Track 1</Badge>
-        <h1 className="text-3xl font-semibold tracking-tight">AgentPay</h1>
+        <h1 className="text-3xl font-semibold tracking-tight">KAI</h1>
         <p className="max-w-md text-muted-foreground">
-          A financial permission layer for autonomous AI agents — WDK-powered
+          KAI is a financial permission layer for autonomous AI agents — WDK-powered
           wallet, spending policies, and human-in-the-loop approvals.
         </p>
       </div>
