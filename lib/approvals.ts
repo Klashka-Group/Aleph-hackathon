@@ -1,6 +1,7 @@
 import { getSupabaseClient } from "@/lib/supabase-client";
 import { executeApprovedTransfer } from "@/lib/wallet";
 import type { ApprovalStatus, TransactionStatus, TransactionType } from "@/lib/types";
+import { resumeApprovalTask } from "@/lib/task-resumer";
 
 export interface PendingApproval {
   id: string;
@@ -140,12 +141,15 @@ export async function decideApproval(input: {
   const nextAgentStatus = taskId ? "RUNNING" : "IDLE";
 
   if (input.decision === "REJECTED") {
-    const { error: approvalError } = await supabase
+    const { data: claimedApproval, error: approvalError } = await supabase
       .from("approvals")
       .update({ status: "REJECTED", approved_by: input.approvedBy, approved_at: decidedAt, memo: input.memo ?? null })
       .eq("id", input.approvalId)
-      .eq("status", "PENDING");
+      .eq("status", "PENDING")
+      .select("id")
+      .maybeSingle();
     if (approvalError) throw new Error(`Could not record rejection: ${approvalError.message}`);
+    if (!claimedApproval) throw new ApprovalAlreadyDecidedError("Approval was already decided.");
     const { error: txError } = await supabase
       .from("transactions")
       .update({ status: "FAILED" })
@@ -157,7 +161,12 @@ export async function decideApproval(input: {
       approvedBy: input.approvedBy,
       memo: input.memo,
     });
-    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    const resumed = taskId
+      ? await resumeApprovalTask({ approvalId: input.approvalId, decision: "REJECTED" })
+      : { resumed: false };
+    if (!resumed.resumed) {
+      await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    }
     return {
       approvalId: input.approvalId,
       transactionId: approval.transactionId,
@@ -166,12 +175,15 @@ export async function decideApproval(input: {
     };
   }
 
-  const { error: approvalError } = await supabase
+  const { data: claimedApproval, error: approvalError } = await supabase
     .from("approvals")
     .update({ status: "APPROVED", approved_by: input.approvedBy, approved_at: decidedAt, memo: input.memo ?? null })
     .eq("id", input.approvalId)
-    .eq("status", "PENDING");
+    .eq("status", "PENDING")
+    .select("id")
+    .maybeSingle();
   if (approvalError) throw new Error(`Could not record approval: ${approvalError.message}`);
+  if (!claimedApproval) throw new ApprovalAlreadyDecidedError("Approval was already decided.");
   await logEvent(agentId, "approval_granted", {
     transactionId: approval.transactionId,
     approvalId: input.approvalId,
@@ -181,27 +193,24 @@ export async function decideApproval(input: {
 
   if (!recipient) throw new Error("Approved transaction is missing a recipient.");
 
+  let payment: { hash: string; confirmedAt: string };
   try {
-    const { hash, confirmedAt } = await executeApprovedTransfer({
+    payment = await executeApprovedTransfer({
       transactionId: approval.transactionId,
       agentId,
       recipient,
       amount,
     });
-    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
-    return {
-      approvalId: input.approvalId,
-      transactionId: approval.transactionId,
-      approvalStatus: "APPROVED",
-      transactionStatus: "SUCCESS",
-      hash,
-      confirmedAt,
-    };
   } catch (error) {
     // The human's APPROVED decision stands regardless of execution outcome —
     // executeApprovedTransfer already marked the transaction FAILED and
     // logged payment_failed; only the agent's status needs to be released here.
-    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    const resumed = taskId
+      ? await resumeApprovalTask({ approvalId: input.approvalId, decision: "FAILED" })
+      : { resumed: false };
+    if (!resumed.resumed) {
+      await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+    }
     return {
       approvalId: input.approvalId,
       transactionId: approval.transactionId,
@@ -210,4 +219,25 @@ export async function decideApproval(input: {
       failureReason: error instanceof Error ? error.message : String(error),
     };
   }
+
+  // A completed transfer is never reclassified as failed just because the
+  // follow-up agent loop has an error. The loop records its own task failure.
+  const resumed = taskId
+    ? await resumeApprovalTask({
+        approvalId: input.approvalId,
+        decision: "APPROVED",
+        payment,
+      })
+    : { resumed: false };
+  if (!resumed.resumed) {
+    await supabase.from("agents").update({ status: nextAgentStatus }).eq("id", agentId);
+  }
+  return {
+    approvalId: input.approvalId,
+    transactionId: approval.transactionId,
+    approvalStatus: "APPROVED",
+    transactionStatus: "SUCCESS",
+    hash: payment.hash,
+    confirmedAt: payment.confirmedAt,
+  };
 }

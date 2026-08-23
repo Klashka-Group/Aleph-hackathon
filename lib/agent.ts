@@ -4,8 +4,15 @@ import { getSupabaseClient } from "@/lib/supabase-client";
 import { createAgentCompletionStream, type LlmOverride, type LlmProvider, type StreamDelta } from "@/lib/llm-client";
 import { AGENT_TOOLS } from "@/lib/agent-tools";
 import { buildSystemPrompt } from "@/lib/system-prompt";
-import { createExecutionContext, dispatchToolCall } from "@/lib/agent-tools-handlers";
+import {
+  createExecutionContext,
+  dispatchToolCall,
+  restoreExecutionContext,
+  serializeExecutionContext,
+  type SerializedAgentExecutionContext,
+} from "@/lib/agent-tools-handlers";
 import { decryptSecret } from "@/lib/crypto";
+import { saveApprovalCheckpoint } from "@/lib/task-checkpoints";
 
 const MAX_ITERATIONS = 50;
 const MAX_LLM_RETRIES = 3;
@@ -94,7 +101,9 @@ export async function runAgentTask(
   allowedOrigin?: string,
   onDelta?: (delta: StreamDelta) => void,
   priorMessages?: Anthropic.MessageParam[],
-  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void,
+  continuation?: string,
+  initialExecutionContext?: SerializedAgentExecutionContext
 ): Promise<AgentLoopOutcome> {
   const supabase = getSupabaseClient();
   const { data: task, error: taskError } = await supabase
@@ -128,7 +137,9 @@ export async function runAgentTask(
       allowedOrigin,
       onDelta,
       priorMessages,
-      onMessagesFinal
+      onMessagesFinal,
+      continuation,
+      initialExecutionContext
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -147,7 +158,9 @@ async function runLoop(
   allowedOrigin?: string,
   onDelta?: (delta: StreamDelta) => void,
   priorMessages?: Anthropic.MessageParam[],
-  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void
+  onMessagesFinal?: (messages: Anthropic.MessageParam[]) => void,
+  continuation?: string,
+  initialExecutionContext?: SerializedAgentExecutionContext
 ): Promise<AgentLoopOutcome> {
   const system = buildSystemPrompt({
     dailyBudget: String(agent.daily_budget),
@@ -159,9 +172,10 @@ async function runLoop(
   // instead of starting a fresh one — the model can see everything it
   // already decided/did in earlier rounds. See lib/autonomous-sessions.ts.
   const messages: Anthropic.MessageParam[] = priorMessages
-    ? [...priorMessages, { role: "user", content: task.title }]
+    ? [...priorMessages, { role: "user", content: continuation ?? task.title }]
     : [{ role: "user", content: task.title }];
   const context = createExecutionContext(task.agent_id, taskId, allowedOrigin);
+  restoreExecutionContext(context, initialExecutionContext);
   const llmOverride = resolveLlmOverride(agent);
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration += 1) {
@@ -217,6 +231,14 @@ async function runLoop(
     messages.push({ role: "user", content: toolResults });
 
     if (halted) {
+      await saveApprovalCheckpoint({
+        taskId,
+        agentId: task.agent_id,
+        approvalId: halted.approvalId,
+        messages,
+        executionContext: serializeExecutionContext(context),
+        allowedOrigin,
+      });
       onMessagesFinal?.(messages);
       return { outcome: "AWAITING_APPROVAL", transactionId: halted.transactionId, approvalId: halted.approvalId };
     }

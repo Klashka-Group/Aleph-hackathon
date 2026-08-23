@@ -37,12 +37,31 @@ export interface AgentExecutionContext {
   pendingX402: Map<string, PendingX402Requirement>;
 }
 
+export interface SerializedAgentExecutionContext {
+  pendingX402: Record<string, PendingX402Requirement>;
+}
+
 export function createExecutionContext(
   agentId: string,
   taskId: string,
   allowedOrigin?: string
 ): AgentExecutionContext {
   return { agentId, taskId, allowedOrigin, pendingX402: new Map() };
+}
+
+/** Converts the non-serializable Map into durable checkpoint data. */
+export function serializeExecutionContext(context: AgentExecutionContext): SerializedAgentExecutionContext {
+  return { pendingX402: Object.fromEntries(context.pendingX402) };
+}
+
+/** Restores only data created by serializeExecutionContext; checkpoints are server-owned. */
+export function restoreExecutionContext(
+  context: AgentExecutionContext,
+  serialized: SerializedAgentExecutionContext | null | undefined
+): void {
+  for (const [url, requirement] of Object.entries(serialized?.pendingX402 ?? {})) {
+    context.pendingX402.set(url, requirement);
+  }
 }
 
 export interface ToolDispatchResult {

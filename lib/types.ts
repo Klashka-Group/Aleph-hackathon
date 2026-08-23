@@ -10,7 +10,7 @@ export type AgentStatus =
   | "AWAITING_APPROVAL"
   | "ERROR";
 
-export type TaskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+export type TaskStatus = "PENDING" | "RUNNING" | "AWAITING_APPROVAL" | "COMPLETED" | "FAILED";
 
 export type TransactionType =
   | "x402_payment"

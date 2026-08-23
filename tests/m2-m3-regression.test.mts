@@ -181,8 +181,8 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
     dependencies
   );
   assert.deepEqual(JSON.parse(textResult(policy)), {
-    decision: "APPROVED",
-    reason: "Approved by current policy.",
+    decision: "REQUIRES_APPROVAL",
+    reason: "Every payment requires human approval before it executes.",
   });
 
   await dispatchToolCall(
@@ -214,7 +214,7 @@ test("M6: full approved x402 tool flow pays, retries, returns data, and leaves a
     "task_started",
     "http_402_received",
     "policy_evaluation_started",
-    "policy_approved",
+    "policy_requires_approval",
     "payment_started",
     "payment_confirmed",
     "x402_retry_succeeded",
